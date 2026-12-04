@@ -1,6 +1,6 @@
 name: Build Windows installer
 # Runs on every push to main, on version tags (v1.0.2 ...), and by hand from the Actions tab.
-# Version tags also publish the installer as a public GitHub Release you can download from.
+# Every build is also published as a GitHub Release (Releases page, right side of the repo) with the Setup .exe attached.
 on:
   workflow_dispatch:
   push:
@@ -26,7 +26,8 @@ jobs:
           name: Market-Scanner-Pro-Setup
           path: dist/*.exe
       - name: Publish release
-        if: startsWith(github.ref, 'refs/tags/v')
         uses: softprops/action-gh-release@v2
         with:
+          tag_name: v1.0.1-build${{ github.run_number }}
+          name: Market Scanner Pro (build ${{ github.run_number }})
           files: dist/*.exe
