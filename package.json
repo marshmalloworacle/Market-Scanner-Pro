@@ -1,0 +1,42 @@
+{
+  "name": "market-scanner-pro",
+  "productName": "Market Scanner Pro",
+  "version": "1.0.0",
+  "description": "Real-time crypto futures market sentiment scanner (Binance, Bybit, OKX, Bitget) with local SQLite history.",
+  "main": "main.js",
+  "author": "Newman Ogoloma",
+  "license": "UNLICENSED",
+  "private": true,
+  "engines": { "node": ">=22.13" },
+  "scripts": {
+    "start": "electron .",
+    "web": "node server.js",
+    "demo": "node server.js --demo",
+    "test": "node test/run-tests.js",
+    "dist": "electron-builder --win nsis --x64 --publish never",
+    "dist:portable": "electron-builder --win portable --x64 --publish never"
+  },
+  "devDependencies": {
+    "electron": "^38.0.0",
+    "electron-builder": "^25.1.8"
+  },
+  "build": {
+    "appId": "com.oilquest.marketscannerpro",
+    "productName": "Market Scanner Pro",
+    "directories": { "output": "dist", "buildResources": "build" },
+    "files": ["main.js", "preload.js", "server.js", "src/**/*", "renderer/**/*", "package.json"],
+    "win": {
+      "target": [{ "target": "nsis", "arch": ["x64"] }],
+      "icon": "build/icon.ico"
+    },
+    "nsis": {
+      "oneClick": false,
+      "perMachine": false,
+      "allowToChangeInstallationDirectory": true,
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true,
+      "deleteAppDataOnUninstall": false,
+      "shortcutName": "Market Scanner Pro"
+    }
+  }
+}

@@ -1,0 +1,39 @@
+<!doctype html>
+<html lang="en" data-theme="dark">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Market Scanner Pro</title>
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'">
+<link rel="stylesheet" href="styles.css">
+</head>
+<body>
+<div class="shell">
+  <aside class="rail" aria-label="Main">
+    <div class="brand">
+      <svg viewBox="0 0 32 32" width="30" height="30" aria-hidden="true"><rect x="1" y="1" width="30" height="30" rx="8" class="brand-bg"/><path d="M6 21l5-6 4 3 6-9 5 5" class="brand-line"/><circle cx="26" cy="9" r="2" class="brand-dot"/></svg>
+      <div><b>Market Scanner</b><span>Pro</span></div>
+    </div>
+    <nav id="nav"></nav>
+    <div class="rail-foot">
+      <div class="conn" id="conn"><i></i><span>Connecting…</span></div>
+      <button class="theme-btn" id="themeBtn" type="button" aria-label="Change theme"></button>
+    </div>
+  </aside>
+  <main class="main">
+    <header class="top">
+      <div>
+        <h1 id="pageTitle">Overview</h1>
+        <p id="pageSub" class="sub"></p>
+      </div>
+      <div class="top-right" id="topRight"></div>
+    </header>
+    <div id="banner" class="banner" hidden></div>
+    <section id="view" class="view" tabindex="-1"></section>
+  </main>
+</div>
+<div id="tip" class="tip" hidden></div>
+<div id="toast" class="toast" hidden role="status"></div>
+<script src="app.js"></script>
+</body>
+</html>
