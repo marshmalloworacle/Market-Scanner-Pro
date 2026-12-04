@@ -288,6 +288,43 @@ test('alerts and signals fire and signals get judged later', () => {
   db.close();
 });
 
+// ---------------------------------------------------------------- connection robustness
+test('connections: falls back to a mirror host, remembers it, and uses the injected network stack', async () => {
+  const calls = [];
+  for (const k of Object.keys(X._preferred)) delete X._preferred[k];   // earlier tests may have rotated the remembered host
+  globalThis.MSP_FETCH = async (url) => {
+    calls.push(url);
+    if (url.startsWith('https://fapi.binance.com')) { const e = new TypeError('fetch failed'); e.cause = { code: 'ENOTFOUND' }; throw e; }
+    return { ok: true, status: 200, json: async () => ({ via: new URL(url).host }) };
+  };
+  try {
+    const first = await X.getJson('https://fapi.binance.com/fapi/v1/ping');
+    assert.strictEqual(first.via, 'fapi1.binance.com');
+    calls.length = 0;
+    const second = await X.getJson('https://fapi.binance.com/fapi/v1/ping');
+    assert.strictEqual(second.via, 'fapi1.binance.com'); assert.strictEqual(calls.length, 1, 'goes straight to the working mirror');
+  } finally { delete globalThis.MSP_FETCH; }
+});
+
+test('connections: plain API errors do not trigger mirrors; network errors are explained in plain words', async () => {
+  let n = 0;
+  globalThis.MSP_FETCH = async () => { n++; return { ok: false, status: 404, text: async () => 'nope', json: async () => ({}) }; };
+  try { await assert.rejects(() => X.getJson('https://api.bybit.com/x'), /HTTP 404/); assert.strictEqual(n, 1); } finally { delete globalThis.MSP_FETCH; }
+  const mk = (code, msg = 'fetch failed') => { const e = new TypeError(msg); e.cause = { code }; return X.explain(e).message; };
+  assert(/DNS/.test(mk('ENOTFOUND'))); assert(/firewall|proxy/i.test(mk('ECONNREFUSED'))); assert(/certificate/i.test(mk('UNABLE_TO_VERIFY_LEAF_SIGNATURE')));
+  assert(/DNS/.test(X.explain(new Error('net::ERR_NAME_NOT_RESOLVED')).message)); assert(/No internet/.test(X.explain(new Error('net::ERR_INTERNET_DISCONNECTED')).message));
+});
+
+test('connections: all hosts down reports a readable error; diagnose lists every service', async () => {
+  globalThis.MSP_FETCH = async () => { const e = new TypeError('fetch failed'); e.cause = { code: 'ETIMEDOUT' }; throw e; };
+  try {
+    await assert.rejects(() => X.getJson('https://api.bitget.com/api/v2/mix/market/tickers'), /timed out/i);
+    const d = await X.diagnose();
+    assert.deepStrictEqual(d.map((r) => r.id), ['internet', 'binance', 'bybit', 'okx', 'bitget', 'fng']);
+    assert(d.every((r) => r.ok === false && r.error));
+  } finally { delete globalThis.MSP_FETCH; }
+});
+
 (async () => {
   for (const [name, fn] of tests) {
     try { await fn(); pass++; console.log('  ✓ ' + name); } catch (e) { fail++; console.log('  ✗ ' + name + '\n      ' + (e && e.stack ? e.stack.split('\n').slice(0, 4).join('\n      ') : e)); }

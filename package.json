@@ -1,7 +1,7 @@
 {
   "name": "market-scanner-pro",
   "productName": "Market Scanner Pro",
-  "version": "1.0.0",
+  "version": "1.0.2",
   "description": "Real-time crypto futures market sentiment scanner (Binance, Bybit, OKX, Bitget) with local SQLite history.",
   "main": "main.js",
   "author": "Newman Ogoloma",

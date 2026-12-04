@@ -2,7 +2,7 @@
 // Electron shell: single window, tray icon, native notifications, data kept in %APPDATA%\Market Scanner Pro
 // (Electron's userData folder) so updates and reinstalls never touch the user's history or settings.
 
-const { app, BrowserWindow, Tray, Menu, Notification, shell, dialog, ipcMain, nativeImage, nativeTheme } = require('electron');
+const { app, BrowserWindow, Tray, Menu, Notification, shell, dialog, ipcMain, nativeImage, nativeTheme, net } = require('electron');
 const path = require('path');
 const { createApp } = require('./server');
 
@@ -17,6 +17,9 @@ function iconImage() {
 
 async function start() {
   const demo = process.argv.includes('--demo');
+  // Use Chromium's network stack for exchange requests: it follows the Windows proxy/VPN settings, DNS and
+  // certificate store exactly like the user's browser does (Node's own fetch does not).
+  globalThis.MSP_FETCH = (url, opts) => net.fetch(url, opts);
   try {
     backend = createApp({
       dataDir: app.getPath('userData'), demo, port: 0,

@@ -15,23 +15,103 @@ const HOSTS = {
 const UA = 'MarketScannerPro/1.0 (+desktop)';
 const n = (v) => { const x = Number(v); return Number.isFinite(x) ? x : null; };
 
-async function getJson(url, timeoutMs = 10000) {
+// Official alternative hostnames for the same public APIs. If the main one is blocked or unreachable
+// on the user's network, the next one is tried automatically (and remembered while it works).
+const MIRRORS = {
+  'https://fapi.binance.com': ['https://fapi1.binance.com', 'https://fapi2.binance.com', 'https://fapi3.binance.com'],
+  'https://api.bybit.com': ['https://api.bytick.com'],
+  'https://www.okx.com': ['https://aws.okx.com'],
+  'https://api.bitget.com': []
+};
+const preferred = {};   // base -> host that last worked
+
+// In the desktop app this is Electron's network stack (uses Windows proxy / VPN settings, certificates and DNS
+// exactly like a browser). Plain Node fetch ignores the Windows proxy, which is why it can fail where Chrome works.
+const doFetch = (...a) => (globalThis.MSP_FETCH || fetch)(...a);
+
+// Turn low-level network errors into something a person can act on.
+function explain(e) {
+  if (e && e.userMessage) return e;
+  const c = e && e.cause;
+  const code = String((c && (c.code || c.message)) || '') + ' ' + String((e && e.message) || '');
+  let msg;
+  if (e && e.name === 'AbortError') msg = 'Timed out (slow or blocked connection)';
+  else if (/ENOTFOUND|EAI_AGAIN|NAME_NOT_RESOLVED/i.test(code)) msg = 'Cannot find the exchange address (DNS). Check your internet or VPN';
+  else if (/TUNNEL|PROXY/i.test(code)) msg = 'Your proxy or VPN refused the connection to the exchange. Try switching VPN server or turning it off';
+  else if (/ECONNREFUSED|CONNECTION_REFUSED/i.test(code)) msg = 'Connection refused (firewall or proxy is blocking it)';
+  else if (/ETIMEDOUT|CONNECTION_TIMED_OUT|TIMED_OUT/i.test(code)) msg = 'Connection timed out (slow network, or the site is blocked)';
+  else if (/ECONNRESET|CONNECTION_RESET|CONNECTION_CLOSED|EPIPE|SOCKET/i.test(code)) msg = 'Connection was cut off (network, VPN or firewall)';
+  else if (/CERT|SSL|TLS|UNABLE_TO_VERIFY|SELF_SIGNED/i.test(code)) msg = 'Security certificate problem (antivirus or proxy is intercepting HTTPS)';
+  else if (/INTERNET_DISCONNECTED|NETWORK_CHANGED|ENETUNREACH|EHOSTUNREACH/i.test(code)) msg = 'No internet connection';
+  else msg = (e && e.message) || 'Unknown network error';
+  const out = new Error(msg);
+  out.userMessage = true; out.status = e && e.status;
+  return out;
+}
+
+async function once(url, timeoutMs) {
   const ctl = new AbortController();
   const timer = setTimeout(() => ctl.abort(), timeoutMs);
   try {
-    const res = await fetch(url, { signal: ctl.signal, headers: { 'User-Agent': UA, Accept: 'application/json' } });
+    const res = await doFetch(url, { signal: ctl.signal, headers: { 'User-Agent': UA, Accept: 'application/json' } });
     if (!res.ok) {
       let body = '';
       try { body = (await res.text()).slice(0, 160); } catch { /* ignore */ }
       const err = new Error(`HTTP ${res.status}${res.status === 451 || res.status === 403 ? ' (blocked in your region or by your network)' : ''}${body ? ': ' + body : ''}`);
-      err.status = res.status;
+      err.status = res.status; err.userMessage = true;
       throw err;
     }
     return await res.json();
-  } catch (e) {
-    if (e.name === 'AbortError') throw new Error('Timed out');
-    throw e;
-  } finally { clearTimeout(timer); }
+  } catch (e) { throw explain(e); }
+  finally { clearTimeout(timer); }
+}
+
+async function getJson(url, timeoutMs = 25000) {
+  const base = Object.keys(MIRRORS).find((b) => url.startsWith(b));
+  if (!base) return once(url, timeoutMs);
+  const all = [base, ...MIRRORS[base]];
+  const first = preferred[base] && all.includes(preferred[base]) ? preferred[base] : base;
+  const order = [first, ...all.filter((h) => h !== first)].slice(0, 2);     // at most two hosts per call, rotating on failure
+  let lastErr;
+  for (let i = 0; i < order.length; i++) {
+    try {
+      const out = await once(order[i] + url.slice(base.length), i === 0 ? timeoutMs : Math.min(timeoutMs, 15000));
+      preferred[base] = order[i];
+      return out;
+    } catch (e) {
+      lastErr = e;
+      // A normal API answer such as 400/404/429 is not a connection problem: another host will not help.
+      if (e.status && ![403, 451].includes(e.status) && e.status < 500) throw e;
+    }
+  }
+  const idx = all.indexOf(order[order.length - 1]);        // next call starts from the following host
+  preferred[base] = all[(idx + 1) % all.length];
+  throw lastErr;
+}
+
+// Quick connection check used by the "Test connection" button.
+async function diagnose() {
+  const t = async (id, name, url) => {
+    const t0 = Date.now();
+    try { await getJson(url, 20000); return { id, name, ok: true, ms: Date.now() - t0, host: preferred[Object.keys(MIRRORS).find((b) => url.startsWith(b))] || null }; }
+    catch (e) { return { id, name, ok: false, ms: Date.now() - t0, error: e.message }; }
+  };
+  const net = async () => {
+    const t0 = Date.now();
+    try {
+      const res = await doFetch('https://www.cloudflare.com/cdn-cgi/trace', { headers: { 'User-Agent': UA } });
+      await res.text();
+      return { id: 'internet', name: 'General internet', ok: res.ok, ms: Date.now() - t0, error: res.ok ? undefined : 'HTTP ' + res.status };
+    } catch (e) { return { id: 'internet', name: 'General internet', ok: false, ms: Date.now() - t0, error: explain(e).message }; }
+  };
+  return Promise.all([
+    net(),
+    t('binance', 'Binance', HOSTS.binance + '/fapi/v1/ping'),
+    t('bybit', 'Bybit', HOSTS.bybit + '/v5/market/time'),
+    t('okx', 'OKX', HOSTS.okx + '/api/v5/public/time'),
+    t('bitget', 'Bitget', HOSTS.bitget + '/api/v2/public/time'),
+    t('fng', 'Fear & Greed index', 'https://api.alternative.me/fng/?limit=1&format=json')
+  ]);
 }
 
 // Run fn over items with limited concurrency; never throws, returns [{ok, value|error}].
@@ -231,7 +311,7 @@ function collect(results) {
 
 // Crowd-mood index (0-100). Published once a day, so it is cached by the scanner.
 async function fetchFearGreed() {
-  const j = await getJson('https://api.alternative.me/fng/?limit=1&format=json', 8000);
+  const j = await getJson('https://api.alternative.me/fng/?limit=1&format=json', 15000);
   const d = j && j.data && j.data[0];
   if (!d) throw new Error('No Fear & Greed data');
   return { value: n(d.value), label: d.value_classification, ts: n(d.timestamp) ? n(d.timestamp) * 1000 : Date.now() };
@@ -239,4 +319,4 @@ async function fetchFearGreed() {
 
 const ALL = { binance, bybit, okx, bitget };
 
-module.exports = { ALL, fetchFearGreed, parseBinance, parseBybit, parseOkx, parseBitget, getJson, HOSTS };
+module.exports = { ALL, fetchFearGreed, parseBinance, parseBybit, parseOkx, parseBitget, getJson, diagnose, explain, HOSTS, MIRRORS, _preferred: preferred };

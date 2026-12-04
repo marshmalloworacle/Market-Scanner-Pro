@@ -48,6 +48,7 @@ function createApp({ dataDir = defaultDataDir(), demo = false, port = 0, log = (
     const qs = url.searchParams;
     const range = RANGES[qs.get('range')] || RANGES['24h'];
 
+    if (p === '/api/diagnose') return send(res, 200, { ts: Date.now(), results: await require('./src/engine/exchanges').diagnose() });
     if (p === '/api/state') return send(res, 200, scanner.state || { ready: false, venues: [], message: 'Connecting to the exchanges…' });
     if (p === '/api/stream') {
       res.writeHead(200, { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-store', Connection: 'keep-alive' });

@@ -315,6 +315,7 @@ const PAGE = {
     mount(v) {
       $('#topRight').replaceChildren(rangeSwitch([['24h', '24 hours'], ['7d', '7 days'], ['30d', '30 days']]));
       v.innerHTML = `
+      <div class="card" style="margin-bottom:16px"><div class="card-head" style="margin:0"><div><h2>Connection check</h2><div class="hint">Tests the internet and each exchange from this PC and shows exactly what is failing.</div></div><button class="btn" id="bDiag" type="button">Test connection</button></div><div id="diagBox"></div></div>
       <div class="grid g-venues" id="venueRow"></div>
       <div class="grid g-2 mt">
         <div class="card"><div class="card-head"><div><h2>Sentiment by exchange</h2><div class="hint">When the lines pull apart, the exchanges disagree.</div></div><div class="legend" id="lgSent"></div></div><div class="chart" id="chExSent"></div></div>
@@ -493,6 +494,21 @@ function renderVenueCards() {
   }).join('');
 }
 
+function diagHtml() {
+  if (S.diagBusy) return '<div class="diag">Testing every connection, this takes a few seconds…</div>';
+  if (!S.diag) return '';
+  const rows = S.diag.results.map((r) => `<div>${r.ok ? '<span class="up">✓</span>' : '<span class="down">✗</span>'} <b>${esc(r.name)}</b> ${r.ok ? `<span class="flat">${r.ms} ms</span>` : esc(r.error || 'failed')}</div>`).join('');
+  const net = S.diag.results.find((r) => r.id === 'internet');
+  const tip = net && !net.ok ? 'Your PC cannot reach the internet from this app. Check Wi-Fi, VPN and firewall.' : S.diag.results.every((r) => r.ok) ? 'Everything is reachable. Data will appear within a few seconds.' : 'The internet works but some exchanges are blocked or slow. A VPN set to a different country often fixes this, and Windows Firewall or antivirus may need to allow Market Scanner Pro.';
+  return `<div class="diag">${rows}<div style="margin-top:8px" class="flat">${esc(tip)}</div></div>`;
+}
+async function runDiagnose() {
+  S.diagBusy = true; renderLiveParts();
+  try { S.diag = await api('/api/diagnose'); } catch (e) { S.diag = { results: [{ id: 'app', name: 'Scanner', ok: false, error: e.message }] }; }
+  S.diagBusy = false; renderLiveParts();
+}
+document.addEventListener('click', (e) => { if (e.target.closest('#bDiag')) runDiagnose(); });
+
 function renderLiveParts() {
   const st = S.live;
   renderNav();
@@ -500,11 +516,16 @@ function renderLiveParts() {
   conn.className = 'conn ' + (!S.connected ? 'bad' : st && st.demo ? 'demo' : st && st.live ? 'ok' : '');
   conn.lastElementChild.textContent = !S.connected ? 'Scanner offline' : st && st.demo ? 'Demo data' : st && st.ready ? 'Live · ' + st.venues.filter((v) => v.status === 'ok').length + ' of ' + st.venues.filter((v) => v.status !== 'off').length + ' exchanges' : 'Connecting…';
   const banner = $('#banner');
-  if (st && !st.ready) { banner.hidden = false; banner.innerHTML = `<b>No live data yet.</b> ${esc(st.message || '')}`; }
+  if (st && !st.ready) {
+    banner.hidden = false;
+    const errs = st.venues.filter((v) => v.error && v.status !== 'off').map((v) => `<div>• <b>${esc(v.name)}:</b> ${esc(v.error)}</div>`).join('');
+    banner.innerHTML = `<b>No live data yet.</b> ${esc(st.message || '')}${errs ? '<div style="margin-top:8px">' + errs + '</div>' : ''}<div class="row" style="margin-top:10px"><button class="btn" id="bDiag" type="button">Test connection</button></div>${diagHtml()}`;
+  }
   else if (st && st.demo) { banner.hidden = false; banner.innerHTML = '<b>Demo mode.</b> These numbers are simulated so you can explore the app offline. Start the app normally to see real markets.'; }
   else banner.hidden = true;
   if (!st) return;
   renderVenueCards();
+  const db_ = $('#diagBox'); if (db_) db_.innerHTML = diagHtml();
   if (S.page === 'overview' && st.ready) {
     $('#gScore').textContent = st.score.toFixed(0);
     $('#needle').style.transform = `rotate(${needleAngle(st.score)}deg)`;
