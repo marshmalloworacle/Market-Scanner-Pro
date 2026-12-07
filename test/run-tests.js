@@ -290,6 +290,7 @@ test('alerts and signals fire and signals get judged later', () => {
 
 // ---------------------------------------------------------------- connection robustness
 test('connections: falls back to a mirror host, remembers it, and uses the injected network stack', async () => {
+  X.setNetworkOptions({ secureDnsFallback: false });
   const calls = [];
   for (const k of Object.keys(X._preferred)) delete X._preferred[k];   // earlier tests may have rotated the remembered host
   globalThis.MSP_FETCH = async (url) => {
@@ -303,26 +304,149 @@ test('connections: falls back to a mirror host, remembers it, and uses the injec
     calls.length = 0;
     const second = await X.getJson('https://fapi.binance.com/fapi/v1/ping');
     assert.strictEqual(second.via, 'fapi1.binance.com'); assert.strictEqual(calls.length, 1, 'goes straight to the working mirror');
-  } finally { delete globalThis.MSP_FETCH; }
+  } finally { delete globalThis.MSP_FETCH; X.setNetworkOptions({ secureDnsFallback: true }); }
 });
 
 test('connections: plain API errors do not trigger mirrors; network errors are explained in plain words', async () => {
+  X.setNetworkOptions({ secureDnsFallback: false });
   let n = 0;
   globalThis.MSP_FETCH = async () => { n++; return { ok: false, status: 404, text: async () => 'nope', json: async () => ({}) }; };
-  try { await assert.rejects(() => X.getJson('https://api.bybit.com/x'), /HTTP 404/); assert.strictEqual(n, 1); } finally { delete globalThis.MSP_FETCH; }
+  try { await assert.rejects(() => X.getJson('https://api.bybit.com/x'), /HTTP 404/); assert.strictEqual(n, 1); } finally { delete globalThis.MSP_FETCH; X.setNetworkOptions({ secureDnsFallback: true }); }
   const mk = (code, msg = 'fetch failed') => { const e = new TypeError(msg); e.cause = { code }; return X.explain(e).message; };
   assert(/DNS/.test(mk('ENOTFOUND'))); assert(/firewall|proxy/i.test(mk('ECONNREFUSED'))); assert(/certificate/i.test(mk('UNABLE_TO_VERIFY_LEAF_SIGNATURE')));
   assert(/DNS/.test(X.explain(new Error('net::ERR_NAME_NOT_RESOLVED')).message)); assert(/No internet/.test(X.explain(new Error('net::ERR_INTERNET_DISCONNECTED')).message));
 });
 
 test('connections: all hosts down reports a readable error; diagnose lists every service', async () => {
+  X.setNetworkOptions({ secureDnsFallback: false });
   globalThis.MSP_FETCH = async () => { const e = new TypeError('fetch failed'); e.cause = { code: 'ETIMEDOUT' }; throw e; };
   try {
     await assert.rejects(() => X.getJson('https://api.bitget.com/api/v2/mix/market/tickers'), /timed out/i);
     const d = await X.diagnose();
     assert.deepStrictEqual(d.map((r) => r.id), ['internet', 'binance', 'bybit', 'okx', 'bitget', 'fng']);
     assert(d.every((r) => r.ok === false && r.error));
-  } finally { delete globalThis.MSP_FETCH; }
+  } finally { delete globalThis.MSP_FETCH; X.setNetworkOptions({ secureDnsFallback: true }); }
+});
+
+test('secure DNS backup: provider DNS cannot find the exchange, so the backup route is used and remembered', async () => {
+  for (const k of Object.keys(X._preferred)) delete X._preferred[k];
+  X._dohUntil.clear(); X.setNetworkOptions({ secureDnsFallback: true });
+  let sys = 0, doh = 0;
+  const dnsErr = () => { const e = new TypeError('fetch failed'); e.cause = { code: 'ENOTFOUND' }; return e; };
+  globalThis.MSP_FETCH = async () => { sys++; throw dnsErr(); };
+  globalThis.MSP_DOH_FETCH = async (url) => { doh++; return { ok: true, status: 200, json: async () => ({ via: 'doh', host: new URL(url).hostname }) }; };
+  try {
+    const r = await X.getJson('https://www.okx.com/api/v5/public/time');
+    assert.strictEqual(r.via, 'doh'); assert.strictEqual(sys, 1); assert.strictEqual(doh, 1);
+    await X.getJson('https://www.okx.com/api/v5/public/time');
+    assert.strictEqual(sys, 1, 'second call goes straight to the backup route'); assert.strictEqual(doh, 2);
+    const d = await X.diagnose();
+    assert.strictEqual(d.find((x) => x.id === 'okx').route, 'secure-dns');
+    X.setNetworkOptions({ secureDnsFallback: false }); X._dohUntil.clear();
+    await assert.rejects(() => X.getJson('https://api.bitget.com/api/v2/public/time'), /find the exchange address/);
+  } finally { delete globalThis.MSP_FETCH; delete globalThis.MSP_DOH_FETCH; X.setNetworkOptions({ secureDnsFallback: true }); X._dohUntil.clear(); }
+});
+
+test('secure DNS backup: when it also fails the message says so; real HTTP errors never use it', async () => {
+  for (const k of Object.keys(X._preferred)) delete X._preferred[k];
+  X._dohUntil.clear();
+  let doh = 0;
+  globalThis.MSP_FETCH = async () => { const e = new TypeError('fetch failed'); e.cause = { code: 'ENOTFOUND' }; throw e; };
+  globalThis.MSP_DOH_FETCH = async () => { doh++; const e = new Error('Secure DNS lookup failed'); e.userMessage = true; e.kind = 'dns'; throw e; };
+  try {
+    await assert.rejects(() => X.getJson('https://api.bitget.com/api/v2/public/time'), /secure DNS backup also failed/i);
+    doh = 0;
+    globalThis.MSP_FETCH = async () => ({ ok: false, status: 429, text: async () => 'slow down', json: async () => ({}) });
+    await assert.rejects(() => X.getJson('https://api.bitget.com/api/v2/public/time'), /HTTP 429/);
+    assert.strictEqual(doh, 0);
+  } finally { delete globalThis.MSP_FETCH; delete globalThis.MSP_DOH_FETCH; X._dohUntil.clear(); }
+});
+
+test('secure DNS: answers are parsed and bad ones ignored', () => {
+  const D = require('../src/engine/doh');
+  const r = D.parseAnswer({ Answer: [{ type: 5, data: 'x.cdn.', TTL: 10 }, { type: 1, data: '13.32.1.2', TTL: 60 }, { type: 1, data: '13.32.1.3', TTL: 120 }] });
+  assert.deepStrictEqual(r.ips, ['13.32.1.2', '13.32.1.3']); assert(r.ttl >= 30 && r.ttl <= 300);
+  assert.strictEqual(D.parseAnswer({ Answer: [{ type: 1, data: 'not-an-ip' }] }), null); assert.strictEqual(D.parseAnswer({}), null); assert.strictEqual(D.parseAnswer(null), null);
+});
+
+test('secure DNS: really connects to an address normal DNS cannot resolve, and still checks the certificate name', async () => {
+  const { execFileSync } = require('child_process');
+  const d = tmp();
+  execFileSync('openssl', ['req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-keyout', path.join(d, 'k.pem'), '-out', path.join(d, 'c.pem'), '-days', '2', '-subj', '/CN=blocked-exchange.test', '-addext', 'subjectAltName=DNS:blocked-exchange.test'], { stdio: 'ignore' });
+  const out = execFileSync(process.execPath, ['--no-warnings', path.join(__dirname, 'doh-https.js'), d], { env: { ...process.env, NODE_EXTRA_CA_CERTS: path.join(d, 'c.pem') }, timeout: 30000 }).toString();
+  assert(out.includes('DOH_HTTPS_OK'), out);
+});
+
+test('settings: secure DNS backup is on by default and can be turned off', () => {
+  const db = new ScannerDB(tmp());
+  assert.strictEqual(db.getSettings().network.secureDnsFallback, true);
+  assert.strictEqual(db.saveSettings({ network: { secureDnsFallback: false } }).network.secureDnsFallback, false);
+  db.close();
+});
+
+test('custom time ranges: presets, hours, days and bad input', () => {
+  const { parseRange } = require('../src/engine/api');
+  assert.strictEqual(parseRange('3h')[0], 3 * HOUR);
+  assert.strictEqual(parseRange('5d')[0], 5 * DAY);
+  assert.strictEqual(parseRange('1d')[0], DAY);
+  assert.strictEqual(parseRange('7d')[0], 7 * DAY);
+  assert.strictEqual(parseRange('nonsense')[0], DAY);
+  assert.strictEqual(parseRange('9999d')[0], 365 * DAY);
+  for (const r of ['1h', '2h', '6h', '2d', '45d']) { const [span, b] = parseRange(r); assert(span / b >= 20 && span / b <= 400, r + ' -> ' + span / b + ' points'); }
+});
+
+test('settings: quick-pick lists and coin counts are cleaned up and kept', () => {
+  const db = new ScannerDB(tmp());
+  const d = db.getSettings();
+  assert(d.view.hours.includes(6) && d.view.days.includes(7) && d.view.coins.includes(600));
+  const s = db.saveSettings({ view: { hours: [6, 2, 2, 0, -3, 'x', 9999], days: [7, 3], coins: [600, 200, 300, 500] }, stateCoins: 99999, coinSnapshotTop: 800 });
+  assert.deepStrictEqual(s.view.hours, [2, 6]); assert.deepStrictEqual(s.view.days, [3, 7]); assert.deepStrictEqual(s.view.coins, [200, 300, 500, 600]);
+  assert.strictEqual(s.stateCoins, 1500); assert.strictEqual(s.coinSnapshotTop, 800);
+  assert.deepStrictEqual(db.saveSettings({ view: { hours: [] } }).view.hours, d.view.hours);
+  db.close();
+});
+
+test('hourly window volume adds up the right candles for 1h to 24h', () => {
+  const W = require('../src/engine/windowvol');
+  const candles = Array.from({ length: 24 }, (_, i) => ({ q: 100 + i, o: 10 + i, c: 11 + i }));   // oldest -> newest
+  const r = W.sumsFromAscending(candles);
+  assert.strictEqual(r.v[W.HOURS.indexOf(1)], 123);
+  assert.strictEqual(r.v[W.HOURS.indexOf(3)], 121 + 122 + 123);
+  assert.strictEqual(r.v[W.HOURS.indexOf(24)], candles.reduce((a, k) => a + k.q, 0));
+  assert(Math.abs(r.c[W.HOURS.indexOf(2)] - ((34 / 32) - 1) * 100) < 1e-9);
+});
+
+test('window volume: Binance first, Bybit as the backup, failures counted', async () => {
+  const W = require('../src/engine/windowvol');
+  X._preferred && Object.keys(X._preferred).forEach((k) => delete X._preferred[k]);
+  const saved = globalThis.MSP_FETCH;
+  const mk = (rows) => ({ ok: true, status: 200, json: async () => rows, text: async () => JSON.stringify(rows) });
+  const bnRows = Array.from({ length: 24 }, (_, i) => [0, '1', '1', '1', '2', '0', 0, String(10 + i)]);
+  const byRows = Array.from({ length: 24 }, (_, i) => [0, '1', '1', '1', '2', '0', String(5 + i)]).reverse();
+  globalThis.MSP_FETCH = async (url) => {
+    if (url.includes('symbol=AAAUSDT') && url.includes('binance')) return mk(bnRows);
+    if (url.includes('symbol=BBBUSDT') && url.includes('api.bybit')) return mk({ result: { list: byRows } });
+    return { ok: false, status: 404, json: async () => ({}), text: async () => '' };
+  };
+  try {
+    const venues = { binance: { coins: [{ symbol: 'AAA', venueSymbol: 'AAAUSDT' }] }, bybit: { coins: [{ symbol: 'BBB', venueSymbol: 'BBBUSDT' }, { symbol: 'ZZZ', venueSymbol: 'ZZZUSDT' }] } };
+    const merged = [{ symbol: 'AAA', volumeUsd: 3 }, { symbol: 'BBB', volumeUsd: 2 }, { symbol: 'ZZZ', volumeUsd: 1 }];
+    const r = await W.measure(venues, merged, 10);
+    assert.strictEqual(r.coins.AAA.v[0], 33); assert.strictEqual(r.coins.BBB.v[0], 28); assert(!r.coins.ZZZ); assert.strictEqual(r.failed, 1);
+  } finally { globalThis.MSP_FETCH = saved; }
+});
+
+test('demo scanner offers hundreds of coins and hourly volumes', async () => {
+  const { Scanner } = require('../src/engine/scanner');
+  const db = new ScannerDB(tmp());
+  const sc = new Scanner(db, { demo: true });
+  sc.pollFast().catch(() => {});
+  await new Promise((r) => setTimeout(r, 50));
+  await sc._refreshWindowVol();
+  sc._publish();
+  assert(sc.state.coins.length >= 600, 'coins ' + sc.state.coins.length);
+  assert(sc.state.windowVol && sc.state.windowVol.coins.BTC && sc.state.windowVol.hours.includes(6));
+  sc.stop(); db.close();
 });
 
 (async () => {

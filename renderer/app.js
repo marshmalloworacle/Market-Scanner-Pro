@@ -54,7 +54,7 @@ const VENUE_COLORS = { binance: '--c4', bybit: '--c1', okx: '--c3', bitget: '--c
 const venueColor = (id) => css(VENUE_COLORS[id] || '--c1');
 const VENUE_NAMES = { binance: 'Binance', bybit: 'Bybit', okx: 'OKX', bitget: 'Bitget' };
 const venueName = (id) => VENUE_NAMES[id] || id;
-const S = { page: 'overview', range: '24h', live: null, settings: null, connected: false, data: {}, unacked: 0 };
+const S = { page: 'overview', range: '1d', volN: 80, volWin: 24, live: null, settings: null, connected: false, data: {}, unacked: 0 };
 const PAGES = [
   ['overview', 'Overview', 'M3 12h4l3-8 4 16 3-8h4', 'The market mood right now, and how it got here'],
   ['volume', 'Volume', 'M4 20V10M10 20V4M16 20v-7M22 20V8', 'Where traders are putting their money'],
@@ -110,8 +110,9 @@ function mountChart(host, draw) {
 function clearCharts() { for (const r of redrawers) r.ro.disconnect(); redrawers.clear(); hideTip(); }
 function redraw() { for (const r of redrawers) r.run(); renderLiveParts(); }
 
+function rangeMs(r) { const m = /^(\d+(?:\.\d+)?)([mhd])$/.exec(String(r)); return m ? m[1] * { m: 6e4, h: 36e5, d: 864e5 }[m[2]] : 864e5; }
 function tickFmt(range) {
-  return range === '1h' || range === '24h'
+  return rangeMs(range) <= 36 * 36e5
     ? (t) => new Date(t).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
     : (t) => new Date(t).toLocaleDateString([], { weekday: 'short', day: 'numeric' });
 }
@@ -195,7 +196,7 @@ function heatColor(ch) {
   const k = clamp(Math.abs(ch) / 8, 0, 1), base = css('--flat'), tgt = css(ch >= 0 ? '--bull' : '--bear');
   return `color-mix(in srgb, ${tgt} ${Math.round(28 + k * 72)}%, ${base})`;
 }
-function drawTreemap(host, coins, n) {
+function drawTreemap(host, coins, n, win = '24h') {
   const list = coins.slice(0, n).filter((c) => c.volumeUsd > 0);
   const W = host.clientWidth, H = host.clientHeight;
   if (!list.length || !W) { host.innerHTML = '<div class="empty">Waiting for market data…</div>'; return; }
@@ -203,17 +204,33 @@ function drawTreemap(host, coins, n) {
   // Tile area follows volume^0.62: still clearly "bigger = busier", but small coins stay readable.
   const tiles = squarify(list.map((c) => ({ c, v: Math.pow(c.volumeUsd, 0.62) })), 0, 0, W, H);
   host.innerHTML = tiles.map((t, i) => {
-    const c = t.c, big = t.w > 110 && t.h > 70, mid = t.w > 70 && t.h > 48;
+    const c = t.c, tiny = t.w < 38 || t.h < 24, big = t.w > 110 && t.h > 70, mid = t.w > 70 && t.h > 48;
     const strong = c.changePct != null && Math.abs(c.changePct) > 1.2;
-    return `<button class="tile ${big ? '' : mid ? 'md' : 'sm'}" data-i="${i}" style="left:${t.x + 1}px;top:${t.y + 1}px;width:${Math.max(0, t.w - 2)}px;height:${Math.max(0, t.h - 2)}px;background:${heatColor(c.changePct)};${strong ? '' : 'color:var(--text)'}"><b>${esc(c.symbol)}</b><span>${arrow(c.changePct)}${pct(c.changePct, 1)}</span><small>${usd(c.volumeUsd, 1)} · ${(c.volumeUsd / total * 100).toFixed(1)}%</small></button>`;
+    return `<button class="tile ${big ? '' : mid ? 'md' : 'sm'}" data-i="${i}" style="left:${t.x + 1}px;top:${t.y + 1}px;width:${Math.max(0, t.w - 2)}px;height:${Math.max(0, t.h - 2)}px;background:${heatColor(c.changePct)};${strong ? '' : 'color:var(--text)'}">${tiny ? '' : `<b>${esc(c.symbol)}</b><span>${arrow(c.changePct)}${pct(c.changePct, 1)}</span><small>${usd(c.volumeUsd, 1)} · ${(c.volumeUsd / total * 100).toFixed(1)}%</small>`}</button>`;
   }).join('');
   host.onmousemove = (e) => {
     const b = e.target.closest('.tile'); if (!b) return hideTip();
     const c = tiles[+b.dataset.i].c;
     const ven = Object.entries(c.venues || {}).sort((a, z) => z[1] - a[1]).map(([id, v]) => `<div class="r2"><span>${esc(id)}</span><span>${usd(v, 1)}</span></div>`).join('');
-    showTip(`<b>${esc(c.symbol)}/USDT · ${price(c.price)}</b><div class="r2"><span>24h change</span><span class="${dirClass(c.changePct)}">${arrow(c.changePct)}${pct(c.changePct)}</span></div><div class="r2"><span>24h volume</span><span>${usd(c.volumeUsd)}</span></div><div class="r2"><span>Share of market</span><span>${(c.volumeUsd / total * 100).toFixed(2)}%</span></div>${c.funding != null ? `<div class="r2"><span>Funding</span><span>${(c.funding * 100).toFixed(4)}%</span></div>` : ''}${ven}`, e.clientX, e.clientY);
+    showTip(`<b>${esc(c.symbol)}/USDT · ${price(c.price)}</b><div class="r2"><span>${win} change</span><span class="${dirClass(c.changePct)}">${arrow(c.changePct)}${pct(c.changePct)}</span></div><div class="r2"><span>${win} volume</span><span>${usd(c.volumeUsd)}</span></div><div class="r2"><span>Share of market</span><span>${(c.volumeUsd / total * 100).toFixed(2)}%</span></div>${c.funding != null ? `<div class="r2"><span>Funding</span><span>${(c.funding * 100).toFixed(4)}%</span></div>` : ''}${ven}`, e.clientX, e.clientY);
   };
   host.onmouseleave = hideTip;
+}
+
+// Coins shown on the Volume page: the chosen top-N, measured over the chosen window (24h = exchange total).
+function coinOpts() {
+  const list = ((S.settings && S.settings.view && S.settings.view.coins) || [40, 80, 150, 200, 300, 500, 600]);
+  const sel = (v) => (S.volN === v ? 'selected' : '');
+  return list.map((n) => `<option value="${n}" ${sel(n)}>Top ${n}</option>`).join('') + `<option value="all" ${S.volN >= 100000 ? 'selected' : ''}>All</option>` + (list.includes(S.volN) || S.volN >= 100000 ? '' : `<option value="" selected>Top ${S.volN}</option>`);
+}
+function volView(st) {
+  const w = S.volWin, wv = st.windowVol, n = S.volN >= 100000 ? 1e9 : S.volN;
+  if (w === 24 || !wv) return { coins: st.coins.slice(0, n), label: '24h', note: w !== 24 && !wv ? (st.windowVolError ? 'Hourly volume is unavailable right now: ' + st.windowVolError : 'Measuring hourly volume… this takes a few seconds.') : '' };
+  const i = wv.hours.indexOf(w);
+  const list = st.coins.filter((c) => wv.coins[c.symbol]).map((c) => ({ ...c, volumeUsd: wv.coins[c.symbol].v[i], changePct: wv.coins[c.symbol].c[i] != null ? wv.coins[c.symbol].c[i] : c.changePct, venues: {} }))
+    .sort((a, b) => b.volumeUsd - a.volumeUsd).slice(0, n);
+  const short = n > wv.depth ? ` Hourly volume is measured for the busiest ${wv.depth} coins (change this in Settings).` : '';
+  return { coins: list, label: w + 'h', note: `Volume actually traded in the last ${w} hour${w === 1 ? '' : 's'}; colour is the price change over the same hours.${short}` };
 }
 
 // ------------------------------------------------------------------ gauge
@@ -241,16 +258,29 @@ const ICON_UP = '<svg viewBox="0 0 24 24"><path d="M12 4l9 15H3z"/></svg>';
 const ICON_DOWN = '<svg viewBox="0 0 24 24"><path d="M12 20L3 5h18z"/></svg>';
 const COMP_NAMES = { momentum: ['Price momentum', 'How far prices moved over 24h, weighted by volume, plus how many coins are rising'], taker: ['Buy vs sell pressure', 'Share of recent trading that was aggressive buying'], longShort: ['Long vs short traders', 'Share of accounts holding long positions'], fearGreed: ['Fear & Greed index', 'Public crowd-mood index, updated daily'] };
 
-function rangeSwitch(opts) {
-  const b = el(`<div class="seg" role="group" aria-label="Time range">${opts.map(([k, l]) => `<button type="button" data-r="${k}" aria-pressed="${S.range === k}">${l}</button>`).join('')}</div>`);
-  b.addEventListener('click', (e) => { const k = e.target.closest('button')?.dataset.r; if (!k) return; S.range = k; for (const x of b.children) x.setAttribute('aria-pressed', x.dataset.r === k); loadHistory(); });
+// Time range picker: hour buttons, day buttons (both editable in Settings) and a box for any custom length.
+function rangeSwitch() {
+  const v = (S.settings && S.settings.view) || { hours: [1, 2, 3, 4, 5, 6], days: [1, 2, 3, 5, 7, 14, 30] };
+  const grp = (label, list, u) => `<div class="seg" role="group" aria-label="${label}">${list.map((n) => `<button type="button" data-r="${n}${u}" aria-pressed="${S.range === n + u}" title="Last ${n} ${label.toLowerCase()}">${n}${u}</button>`).join('')}</div>`;
+  const m = /^(\d+(?:\.\d+)?)([hd])$/.exec(S.range);
+  const isPreset = (u, list) => m && m[2] === u && list.includes(+m[1]);
+  const custom = m && !isPreset('h', v.hours) && !isPreset('d', v.days);
+  const b = el(`<div class="rng">${grp('Hours', v.hours, 'h')}${grp('Days', v.days, 'd')}<form class="seg cust" aria-label="Custom range"><input type="number" min="1" max="8760" step="1" inputmode="numeric" placeholder="Custom" aria-label="Custom length" value="${custom ? m[1] : ''}"><select aria-label="Unit"><option value="h" ${custom && m[2] === 'h' ? 'selected' : ''}>hours</option><option value="d" ${custom && m[2] === 'd' ? 'selected' : ''}>days</option></select><button type="submit">Show</button></form></div>`);
+  const press = () => { for (const x of b.querySelectorAll('button[data-r]')) x.setAttribute('aria-pressed', x.dataset.r === S.range); };
+  b.addEventListener('click', (e) => { const k = e.target.closest('button[data-r]')?.dataset.r; if (!k) return; S.range = k; b.querySelector('input').value = ''; press(); loadHistory(); });
+  b.querySelector('form').addEventListener('submit', (e) => {
+    e.preventDefault();
+    const n = Math.round(+b.querySelector('input').value), u = b.querySelector('select').value;
+    if (!(n >= 1)) return;
+    S.range = Math.min(n, u === 'h' ? 8760 : 365) + u; press(); loadHistory();
+  });
   return b;
 }
 
 const PAGE = {
   overview: {
     mount(v) {
-      $('#topRight').replaceChildren(rangeSwitch([['1h', '1 hour'], ['24h', '24 hours'], ['7d', '7 days'], ['30d', '30 days']]));
+      $('#topRight').replaceChildren(rangeSwitch());
       v.innerHTML = `
       <div class="grid g-hero">
         <div class="card gauge-card">
@@ -289,7 +319,7 @@ const PAGE = {
 
   volume: {
     mount(v) {
-      $('#topRight').replaceChildren(rangeSwitch([['24h', '24 hours'], ['7d', '7 days'], ['30d', '30 days']]));
+      $('#topRight').replaceChildren(rangeSwitch());
       v.innerHTML = `
       <div class="grid g-2">
         <div class="card"><div class="card-head"><div><h2>Total volume by hour</h2><div class="hint">Colour shows the market mood while that volume was traded.</div></div></div><div class="chart" id="chVol"></div></div>
@@ -297,23 +327,26 @@ const PAGE = {
       </div>
       <div class="card mt">
         <div class="card-head"><div><h2>Volume heat map</h2><div class="hint" id="tmHint">Top coins by 24h volume across every connected exchange</div></div>
-          <div class="row"><select id="tmN" aria-label="How many coins"><option value="40">Top 40</option><option value="80" selected>Top 80</option><option value="150">Top 150</option></select></div></div>
+          <div class="row volctl"><label class="inl">Coins <select id="tmN" aria-label="How many coins">${coinOpts()}</select></label><input id="tmC" class="mini" type="number" min="5" max="2000" inputmode="numeric" placeholder="Custom" aria-label="Custom number of coins"><label class="inl">Volume over <select id="tmW" aria-label="Volume window">${[1, 2, 3, 4, 5, 6, 8, 12, 24].map((h) => `<option value="${h}" ${S.volWin === h ? 'selected' : ''}>${h === 24 ? '24 hours (exchange total)' : h + (h === 1 ? ' hour' : ' hours')}</option>`).join('')}</select></label></div></div>
+        <div class="hint" id="winNote" style="margin:-4px 0 10px"></div>
         <div class="tm tall" id="tmVol"></div>
       </div>
       <div class="grid g-2 mt">
-        <div class="card"><div class="card-head"><div><h2>Busiest coins right now</h2><div class="hint">Ranked by 24h volume. The bar shows which exchange the volume is on.</div></div></div><div class="hot" id="hotNow"></div></div>
-        <div class="card"><div class="card-head"><div><h2>Busiest coins over the period</h2><div class="hint">Average hourly 24h volume from your saved history</div></div></div><div class="hot" id="hotHist"></div></div>
+        <div class="card"><div class="card-head"><div><h2>Busiest coins right now</h2><div class="hint">Ranked by 24h volume. The bar shows which exchange the volume is on.</div></div></div><div class="hot scroll" id="hotNow"></div></div>
+        <div class="card"><div class="card-head"><div><h2>Busiest coins over the period</h2><div class="hint">Average 24h volume over the time range you picked, from your saved history</div></div></div><div class="hot scroll" id="hotHist"></div></div>
       </div>`;
       loadHistory();
-      const draw = () => mountChart($('#tmVol'), (h) => drawTreemap(h, S.live?.coins || [], +$('#tmN').value));
-      draw(); $('#tmN').addEventListener('change', () => { clearTimeout(PAGE.volume._t); PAGE.volume._t = setTimeout(() => redraw(), 0); });
+      const changed = () => { loadHistory(); redraw(); };
+      $('#tmN').addEventListener('change', () => { S.volN = $('#tmN').value === 'all' ? 1e6 : +$('#tmN').value; $('#tmC').value = ''; changed(); });
+      $('#tmC').addEventListener('change', () => { const n = Math.round(+$('#tmC').value); if (n >= 5) { S.volN = n; $('#tmN').value = ''; changed(); } });
+      $('#tmW').addEventListener('change', () => { S.volWin = +$('#tmW').value; changed(); });
       renderLiveParts();
     }
   },
 
   exchanges: {
     mount(v) {
-      $('#topRight').replaceChildren(rangeSwitch([['24h', '24 hours'], ['7d', '7 days'], ['30d', '30 days']]));
+      $('#topRight').replaceChildren(rangeSwitch());
       v.innerHTML = `
       <div class="card" style="margin-bottom:16px"><div class="card-head" style="margin:0"><div><h2>Connection check</h2><div class="hint">Tests the internet and each exchange from this PC and shows exactly what is failing.</div></div><button class="btn" id="bDiag" type="button">Test connection</button></div><div id="diagBox"></div></div>
       <div class="grid g-venues" id="venueRow"></div>
@@ -374,7 +407,7 @@ const PAGE = {
       </div>
       <div class="grid g-2 mt">
         <div class="card"><div class="card-head"><div><h2>Backup & restore</h2><div class="hint">A backup is taken automatically each day (last ${S.settings.autoBackup.keep} are kept) and before every upgrade.</div></div></div>
-          <div class="row"><button class="btn primary" id="bBackup" type="button">Back up now</button>${window.desktop ? '<button class="btn" id="bSaveAs" type="button">Save a copy…</button><button class="btn" id="bRestoreFile" type="button">Restore from file…</button>' : ''}<button class="btn" id="bBackupFolder" type="button">Open backups folder</button></div>
+          <div class="row"><button class="btn primary" id="bBackup" type="button">Back up now</button>${window.desktop ? '<button class="btn" id="bSaveAs" type="button">Save a copy…</button><button class="btn" id="bRestoreFile" type="button">Restore from file…</button>' : ''}${window.MSP_ANDROID ? '<button class="btn" id="bRestoreFile" type="button">Restore from file…</button>' : '<button class="btn" id="bBackupFolder" type="button">Open backups folder</button>'}</div>
           <table class="mt"><thead><tr><th>Backup</th><th class="r">Size</th><th></th></tr></thead><tbody>${d.backups.length ? d.backups.slice(0, 12).map((b) => `<tr><td>${esc(b.name)}<div class="hint">${when(b.mtime)}</div></td><td class="r num">${bytes(b.sizeBytes)}</td><td class="r"><button class="btn danger" data-restore="${esc(b.name)}" type="button">Restore</button></td></tr>`).join('') : '<tr><td colspan="3" class="flat">No backups yet.</td></tr>'}</tbody></table>
         </div>
         <div class="card"><div class="card-head"><div><h2>Export to CSV</h2><div class="hint">Opens in Excel. Files are saved to the exports folder.</div></div></div>
@@ -388,10 +421,21 @@ const PAGE = {
         </div>
       </div>`;
       const open = (w) => (window.desktop ? window.desktop.openFolder(w) : toast('Folder: ' + (w === 'exports' ? d.exportDir : d.file)));
-      $('#bOpen').onclick = () => open('data'); $('#bBackupFolder').onclick = () => open('backups'); $('#bExpFolder').onclick = () => open('exports');
+      for (const [id, w] of [['bOpen', 'data'], ['bBackupFolder', 'backups'], ['bExpFolder', 'exports']]) { const b = $('#' + id); if (b) b.onclick = () => open(w); }
       $('#bBackup').onclick = async () => { const r = await api('/api/db/backup', { body: {} }); toast('Backup saved (' + bytes(r.sizeBytes) + ')'); PAGE.data.mount(v); };
       if ($('#bSaveAs')) $('#bSaveAs').onclick = async () => { const r = await window.desktop.saveBackupAs(); if (r) toast('Backup saved to ' + r.file); };
-      if ($('#bRestoreFile')) $('#bRestoreFile').onclick = async () => { const f = await window.desktop.pickBackup(); if (f && confirm('Replace your current history with this backup? A safety copy of the current data is kept first.')) doRestore({ file: f }); };
+      if ($('#bRestoreFile') && window.MSP_ANDROID) $('#bRestoreFile').onclick = () => {
+        const inp = document.createElement('input'); inp.type = 'file';
+        inp.onchange = async () => {
+          const f = inp.files[0]; if (!f) return;
+          if (!confirm('Replace your current history with this backup? A safety copy of the current data is kept first.')) return;
+          const u8 = new Uint8Array(await f.arrayBuffer()); let b = '';
+          for (let i = 0; i < u8.length; i += 0x8000) b += String.fromCharCode.apply(null, u8.subarray(i, i + 0x8000));
+          doRestore({ bytesBase64: btoa(b) });
+        };
+        inp.click();
+      };
+      else if ($('#bRestoreFile')) $('#bRestoreFile').onclick = async () => { const f = await window.desktop.pickBackup(); if (f && confirm('Replace your current history with this backup? A safety copy of the current data is kept first.')) doRestore({ file: f }); };
       v.querySelectorAll('[data-restore]').forEach((b) => (b.onclick = () => confirm('Replace your current history with this backup? A safety copy of the current data is kept first.') && doRestore({ name: b.dataset.restore })));
       $('#bExport').onclick = () => doExport($('#exKind').value, +$('#exDays').value);
       $('#bMaintain').onclick = async () => { const r = await api('/api/db/maintain', { body: {} }); toast('Cleaned up. Size ' + bytes(r.sizeBefore) + ' → ' + bytes(r.sizeAfter)); PAGE.data.mount(v); };
@@ -410,6 +454,7 @@ const PAGE = {
         <div class="card"><div class="card-head"><div><h2>Appearance & behaviour</h2></div></div><div class="form">
           <div class="field"><label for="sTheme">Theme<small>Night mode is easier on the eyes in the evening</small></label><select id="sTheme"><option value="dark">Night</option><option value="light">Day</option><option value="auto">Match Windows</option></select></div>
           ${sw('sTray', 'Keep running in the tray', 'Closing the window keeps the scanner collecting history', s.minimizeToTray)}
+          ${sw('sDns', 'Backup secure DNS', 'If your provider cannot find an exchange, look it up through Cloudflare or Google instead (recommended)', s.network.secureDnsFallback)}
           ${num('sRefresh', 'Refresh every (seconds)', 'How often prices and volume update', s.refreshSec, 5, 300)}
           ${num('sSnap', 'Save a snapshot every (minutes)', 'Recorded in your history', s.snapshotMinutes, 1, 60)}
           ${num('sCoins', 'Coins used for long/short data', 'More coins is more accurate but slower', s.sampleCoins, 5, 30)}
@@ -428,6 +473,16 @@ const PAGE = {
           ${num('gBull', 'Bullish above', 'Meter score', s.signals.bullishAbove, 51, 95)}
           ${num('gBear', 'Bearish below', 'Meter score', s.signals.bearishBelow, 5, 49)}
         </div></div>
+        <div class="card"><div class="card-head"><div><h2>Time ranges & coin lists</h2><div class="hint">Type your own quick-pick values, separated by commas.</div></div></div><div class="form">
+          <div class="field"><label for="sHours">Hour buttons<small>For example 1, 2, 3, 4, 5, 6, 12</small></label><input id="sHours" type="text" inputmode="numeric" value="${s.view.hours.join(', ')}"></div>
+          <div class="field"><label for="sDays">Day buttons<small>For example 1, 2, 3, 5, 7, 14, 30</small></label><input id="sDays" type="text" inputmode="numeric" value="${s.view.days.join(', ')}"></div>
+          <div class="field"><label for="sCoinList">Top-coin choices<small>For example 200, 300, 500, 600</small></label><input id="sCoinList" type="text" inputmode="numeric" value="${s.view.coins.join(', ')}"></div>
+          ${num('sStateCoins', 'Coins kept live', 'The most coins any screen can show (All = this many)', s.stateCoins, 100, 1500, 50)}
+          ${sw('sWv', 'Hourly volume per coin', 'Lets you see volume over 1 to 12 hours, not only 24', s.windowVolume.enabled)}
+          ${num('sWvDepth', 'Coins measured hourly', 'Busiest coins that get 1h to 12h volume. More is slower.', s.windowVolume.depth, 20, 400, 10)}
+          ${num('sWvEvery', 'Update hourly volume every (minutes)', '', s.windowVolume.refreshMin, 2, 60)}
+          ${num('sTop', 'Coins saved to history', 'Per-coin volume rows kept in the database each time', s.coinSnapshotTop, 10, 1000, 10)}
+        </div></div>
         <div class="card"><div class="card-head"><div><h2>How long to keep history</h2><div class="hint">In days. Use 0 for no limit. Hourly summaries are kept much longer than minute data.</div></div></div><div class="form">
           ${num('rRaw', 'Minute snapshots', 'Detailed readings', s.retention.rawDays, 2, 365)}
           ${num('rHour', 'Hourly summaries', 'Long-term history', s.retention.hourlyDays, 0, 3650)}
@@ -439,17 +494,20 @@ const PAGE = {
       </div>
       <div class="row mt"><button class="btn primary" id="bSave" type="button">Save changes</button><button class="btn" id="bReset" type="button">Undo changes</button></div>`;
       $('#sTheme').value = s.theme;
+      if (window.MSP_ANDROID) for (const id of ['sTray', 'sDns']) { const f = $('#' + id)?.closest('.field'); if (f) f.remove(); }
       $('#bReset').onclick = () => PAGE.settings.mount(v);
       $('#bSave').onclick = async () => {
-        const g = (id) => +$('#' + id).value, c = (id) => $('#' + id).checked;
+        const g = (id) => +$('#' + id).value, c = (id) => $('#' + id).checked, lst = (id) => $('#' + id).value.split(/[\s,;]+/).map(Number).filter((x) => x > 0);
         const body = {
-          theme: $('#sTheme').value, minimizeToTray: c('sTray'), refreshSec: g('sRefresh'), snapshotMinutes: g('sSnap'), sampleCoins: g('sCoins'),
+          theme: $('#sTheme').value, minimizeToTray: c('sTray'), network: { secureDnsFallback: c('sDns') }, refreshSec: g('sRefresh'), snapshotMinutes: g('sSnap'), sampleCoins: g('sCoins'),
           exchanges: Object.fromEntries(Object.keys(s.exchanges).map((id) => [id, { enabled: c('xe-' + id), weight: g('xw-' + id) }])),
           sentimentWeights: Object.fromEntries(Object.keys(COMP_NAMES).map((k) => [k, g('w-' + k)])),
           alerts: { enabled: c('aOn'), swingPoints: g('aSwing'), fundingExtreme: g('aFund') / 100 },
           signals: { enabled: c('gOn'), bullishAbove: g('gBull'), bearishBelow: g('gBear') },
           retention: { rawDays: g('rRaw'), hourlyDays: g('rHour'), coinDays: g('rCoin'), alertDays: g('rAlert'), signalDays: g('rSig') },
-          autoBackup: { enabled: c('bAuto') }
+          autoBackup: { enabled: c('bAuto') },
+          view: { hours: lst('sHours'), days: lst('sDays'), coins: lst('sCoinList') }, stateCoins: g('sStateCoins'), coinSnapshotTop: g('sTop'),
+          windowVolume: { enabled: c('sWv'), depth: g('sWvDepth'), refreshMin: g('sWvEvery') }
         };
         if (!Object.values(body.exchanges).some((x) => x.enabled)) return toast('Turn on at least one exchange.');
         S.settings = await api('/api/settings', { body });
@@ -497,9 +555,9 @@ function renderVenueCards() {
 function diagHtml() {
   if (S.diagBusy) return '<div class="diag">Testing every connection, this takes a few seconds…</div>';
   if (!S.diag) return '';
-  const rows = S.diag.results.map((r) => `<div>${r.ok ? '<span class="up">✓</span>' : '<span class="down">✗</span>'} <b>${esc(r.name)}</b> ${r.ok ? `<span class="flat">${r.ms} ms</span>` : esc(r.error || 'failed')}</div>`).join('');
+  const rows = S.diag.results.map((r) => `<div>${r.ok ? '<span class="up">✓</span>' : '<span class="down">✗</span>'} <b>${esc(r.name)}</b> ${r.ok ? `<span class="flat">${r.ms} ms${r.route === 'secure-dns' ? ' · via backup secure DNS' : ''}</span>` : esc(r.error || 'failed')}</div>`).join('');
   const net = S.diag.results.find((r) => r.id === 'internet');
-  const tip = net && !net.ok ? 'Your PC cannot reach the internet from this app. Check Wi-Fi, VPN and firewall.' : S.diag.results.every((r) => r.ok) ? 'Everything is reachable. Data will appear within a few seconds.' : 'The internet works but some exchanges are blocked or slow. A VPN set to a different country often fixes this, and Windows Firewall or antivirus may need to allow Market Scanner Pro.';
+  const tip = net && !net.ok ? 'Your PC cannot reach the internet from this app. Check Wi-Fi, VPN and firewall.' : S.diag.results.some((r) => r.route === 'secure-dns') ? 'Your internet provider does not resolve some exchange addresses, so the app is using a backup secure DNS for them. Data will appear within a few seconds.' : S.diag.results.every((r) => r.ok) ? 'Everything is reachable. Data will appear within a few seconds.' : 'The internet works but some exchanges are blocked or slow. A VPN set to a different country often fixes this, and Windows Firewall or antivirus may need to allow Market Scanner Pro.';
   return `<div class="diag">${rows}<div style="margin-top:8px" class="flat">${esc(tip)}</div></div>`;
 }
 async function runDiagnose() {
@@ -543,11 +601,15 @@ function renderLiveParts() {
     const tm = $('#tmOver'); if (tm) drawTreemap(tm, st.coins, 36);
   }
   if (S.page === 'volume' && st.ready) {
-    const tm = $('#tmVol'); if (tm) drawTreemap(tm, st.coins, +$('#tmN').value);
+    const vv = volView(st), tm = $('#tmVol');
+    if (tm) { tm.style.height = vv.coins.length > 400 ? '900px' : vv.coins.length > 150 ? '740px' : ''; drawTreemap(tm, vv.coins, vv.coins.length, vv.label); }
+    const wn = $('#winNote'); if (wn) wn.textContent = vv.note || (S.volN > 150 ? 'Showing ' + vv.coins.length.toLocaleString() + ' coins. Hover a tile for details; the smallest tiles are unlabeled.' : '');
+    const th = $('#tmHint'); if (th) th.textContent = `Top ${vv.coins.length.toLocaleString()} coins by ${vv.label} volume across every connected exchange`;
     const tot = st.volumeUsd;
     $('#shareBars').innerHTML = st.venues.filter((x) => x.volumeUsd).sort((a, b) => b.volumeUsd - a.volumeUsd).map((x) => `<div style="margin:0 0 14px"><div class="row" style="justify-content:space-between"><span><i style="display:inline-block;width:10px;height:10px;border-radius:3px;background:${venueColor(x.id)};margin-right:8px"></i>${esc(x.name)}</span><span class="num">${usd(x.volumeUsd, 1)} · ${(x.volumeUsd / tot * 100).toFixed(1)}%</span></div><div style="height:12px;background:var(--surface-2);border-radius:6px;margin-top:6px;overflow:hidden"><div style="height:100%;width:${(x.volumeUsd / tot * 100).toFixed(1)}%;background:${venueColor(x.id)};border-radius:6px"></div></div></div>`).join('');
-    const max = st.coins[0] ? st.coins[0].volumeUsd : 1;
-    $('#hotNow').innerHTML = `<div class="hot-row hot-head"><span></span><span>Coin</span><span>Exchange split</span><span style="text-align:right">Volume</span><span style="text-align:right">24h</span></div>` + st.coins.slice(0, 15).map((c, i) => `<div class="hot-row"><span class="rk">${i + 1}</span><span class="sym">${esc(c.symbol)}</span><div class="vb" style="width:${Math.max(6, c.volumeUsd / max * 100).toFixed(1)}%">${Object.entries(c.venues).sort((a, b) => b[1] - a[1]).map(([id, v]) => `<u title="${esc(id)} ${usd(v, 1)}" style="flex:${v};background:${venueColor(id)}"></u>`).join('')}</div><span class="v">${usd(c.volumeUsd, 1)}</span><span class="ch ${dirClass(c.changePct)}">${arrow(c.changePct)}${pct(c.changePct, 1)}</span></div>`).join('');
+    const hotList = vv.coins.slice(0, Math.min(vv.coins.length, 200));
+    const max = hotList[0] ? hotList[0].volumeUsd : 1;
+    $('#hotNow').innerHTML = `<div class="hot-row hot-head"><span></span><span>Coin</span><span>${vv.label === '24h' ? 'Exchange split' : ''}</span><span style="text-align:right">Volume</span><span style="text-align:right">${vv.label}</span></div>` + hotList.map((c, i) => `<div class="hot-row"><span class="rk">${i + 1}</span><span class="sym">${esc(c.symbol)}</span><div class="vb" style="width:${Math.max(6, c.volumeUsd / max * 100).toFixed(1)}%">${Object.entries(c.venues).sort((a, b) => b[1] - a[1]).map(([id, v]) => `<u title="${esc(id)} ${usd(v, 1)}" style="flex:${v};background:${venueColor(id)}"></u>`).join('')}</div><span class="v">${usd(c.volumeUsd, 1)}</span><span class="ch ${dirClass(c.changePct)}">${arrow(c.changePct)}${pct(c.changePct, 1)}</span></div>`).join('');
     const sh = $('#shareHint'); if (sh) sh.textContent = 'Right now · ' + usd(tot, 1) + ' in 24h';
   }
   if (S.page === 'exchanges' && st.ready) {
@@ -558,7 +620,7 @@ function renderLiveParts() {
 
 function renderNav() {
   const n = $('#nav');
-  n.innerHTML = PAGES.map(([id, label, d]) => `<button type="button" data-p="${id}" ${S.page === id ? 'aria-current="page"' : ''}><svg viewBox="0 0 24 24"><path d="${d}"/></svg>${label}${id === 'signals' && S.unacked ? `<span class="badge">${S.unacked > 99 ? '99+' : S.unacked}</span>` : ''}</button>`).join('');
+  n.innerHTML = PAGES.map(([id, label, d]) => `<button type="button" data-p="${id}" ${S.page === id ? 'aria-current="page"' : ''}><svg viewBox="0 0 24 24"><path d="${d}"/></svg><span class="lg">${label}</span><span class="sh">${label.split(/ (?:&|and) /)[0]}</span>${id === 'signals' && S.unacked ? `<span class="badge">${S.unacked > 99 ? '99+' : S.unacked}</span>` : ''}</button>`).join('');
 }
 $('#nav').addEventListener('click', (e) => { const b = e.target.closest('button[data-p]'); if (b) show(b.dataset.p); });
 
@@ -567,7 +629,7 @@ async function loadHistory() {
   if (!['overview', 'volume', 'exchanges'].includes(S.page)) return;
   const range = S.range;
   try {
-    const [h, ex, hot] = await Promise.all([api('/api/history?range=' + range), S.page === 'exchanges' ? api('/api/exchange-history?range=' + range) : null, S.page === 'volume' ? api('/api/hot?range=' + range) : null]);
+    const [h, ex, hot] = await Promise.all([api('/api/history?range=' + range), S.page === 'exchanges' ? api('/api/exchange-history?range=' + range) : null, S.page === 'volume' ? api('/api/hot?range=' + range + '&limit=' + Math.min(S.volN, 200)) : null]);
     if (range !== S.range) return;
     const rows = h.rows;
     const bull = css('--bull'), bear = css('--bear'), flat = css('--flat');
@@ -594,7 +656,7 @@ async function loadHistory() {
     }
     if (hot && $('#hotHist')) {
       const max = hot.rows[0] ? hot.rows[0].avgVolume : 1;
-      $('#hotHist').innerHTML = hot.rows.length ? `<div class="hot-row hot-head"><span></span><span>Coin</span><span></span><span style="text-align:right">Avg volume</span><span style="text-align:right">Peak</span></div>` + hot.rows.slice(0, 15).map((c, i) => `<div class="hot-row"><span class="rk">${i + 1}</span><span class="sym">${esc(c.symbol)}</span><div class="vb" style="width:${Math.max(6, c.avgVolume / max * 100).toFixed(1)}%"><u style="flex:1;background:var(--gold)"></u></div><span class="v">${usd(c.avgVolume, 1)}</span><span class="ch flat">${usd(c.maxVolume, 1)}</span></div>`).join('') : '<div class="empty">Per-coin history builds up every 15 minutes. Check back soon.</div>';
+      $('#hotHist').innerHTML = hot.rows.length ? `<div class="hot-row hot-head"><span></span><span>Coin</span><span></span><span style="text-align:right">Avg volume</span><span style="text-align:right">Peak</span></div>` + hot.rows.map((c, i) => `<div class="hot-row"><span class="rk">${i + 1}</span><span class="sym">${esc(c.symbol)}</span><div class="vb" style="width:${Math.max(6, c.avgVolume / max * 100).toFixed(1)}%"><u style="flex:1;background:var(--gold)"></u></div><span class="v">${usd(c.avgVolume, 1)}</span><span class="ch flat">${usd(c.maxVolume, 1)}</span></div>`).join('') : '<div class="empty">Per-coin history builds up every 15 minutes. Check back soon.</div>';
     }
   } catch (e) { /* history is optional: the live view keeps working */ }
 }
@@ -606,8 +668,6 @@ function show(page) {
   const meta = PAGES.find((p) => p[0] === page);
   $('#pageTitle').textContent = meta[1]; $('#pageSub').textContent = meta[3];
   document.title = meta[1] + ' · Market Scanner Pro';
-  if (page === 'overview' && !['1h', '24h', '7d', '30d'].includes(S.range)) S.range = '24h';
-  if ((page === 'volume' || page === 'exchanges') && S.range === '1h') S.range = '24h';
   const v = $('#view'); v.innerHTML = '';
   renderNav();
   PAGE[page].mount(v);

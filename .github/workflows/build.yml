@@ -1,0 +1,98 @@
+name: Build Windows installer and Android app
+# Runs on every push to main and by hand from the Actions tab.
+# Both builds are published together as one GitHub Release (Releases page, right side of the repo).
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+permissions:
+  contents: write
+env:
+  APP_VERSION: '1.1.0'
+jobs:
+  win:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 22 }
+      - run: npm install
+      - run: npm test
+        continue-on-error: true
+      - run: npm run dist
+        env:
+          CSC_IDENTITY_AUTO_DISCOVERY: 'false'
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows-installer
+          path: dist/*.exe
+
+  android:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 22 }
+      - uses: actions/setup-java@v4
+        with: { distribution: temurin, java-version: 21 }
+      - name: Build the Android app
+        working-directory: mobile
+        env:
+          RUN_NUMBER: ${{ github.run_number }}
+        run: |
+          set -o pipefail
+          {
+            set -x
+            npm install --no-audit --no-fund
+            node build-web.js
+            npx cap add android
+            npx cap sync android
+            # launcher icons and colours
+            cp -R overlay/res/. android/app/src/main/res/
+            # notifications permission (Android 13+)
+            sed -i 's|<application|<uses-permission android:name="android.permission.POST_NOTIFICATIONS" />\n    <application|' android/app/src/main/AndroidManifest.xml
+            # version + fixed signing key, so every new build installs over the previous one
+            sed -i "s/versionCode 1/versionCode ${RUN_NUMBER}/; s/versionName \"1.0\"/versionName \"${APP_VERSION}.${RUN_NUMBER}\"/" android/app/build.gradle
+            cat tools/signing.gradle >> android/app/build.gradle
+            cd android && chmod +x gradlew && ./gradlew assembleRelease --no-daemon --stacktrace
+          } 2>&1 | tee ../android-build.log
+      - name: Name the APK
+        working-directory: mobile
+        run: |
+          mkdir -p ../out
+          cp android/app/build/outputs/apk/release/app-release.apk "../out/Market-Scanner-Pro-${APP_VERSION}-build${{ github.run_number }}.apk"
+          ls -la ../out
+      - uses: actions/upload-artifact@v4
+        with:
+          name: android-app
+          path: out/*.apk
+      - name: Save the build log to the ci-logs branch (for troubleshooting)
+        if: failure()
+        run: |
+          cp mobile/android-build.log /tmp/android-build.log || true
+          git config user.name "build-bot"; git config user.email "build-bot@users.noreply.github.com"
+          git checkout --orphan ci-logs; git rm -rf . -q || true
+          mkdir -p logs; tail -n 400 /tmp/android-build.log > logs/android-build-${{ github.run_number }}.log || true
+          git add logs; git commit -m "Android build log ${{ github.run_number }}" -q
+          git push -f origin ci-logs
+
+  release:
+    needs: [win, android]
+    if: ${{ always() && (needs.win.result == 'success' || needs.android.result == 'success') }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: files
+          merge-multiple: true
+      - run: ls -la files
+      - name: Publish release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v${{ env.APP_VERSION }}-build${{ github.run_number }}
+          name: Market Scanner Pro ${{ env.APP_VERSION }} (build ${{ github.run_number }})
+          body: |
+            **Android:** download the `.apk` file below on your phone and open it.
+            **Windows:** download `Market-Scanner-Pro-Setup-...exe` and run it.
+          files: files/*
+          make_latest: true

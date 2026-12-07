@@ -424,7 +424,7 @@ class ScannerDB {
   }
 
   // ---- CSV export ----------------------------------------------------------------
-  exportCsv(kind, file, sinceMs = 0) {
+  _csvDef(kind) {
     const t = "strftime('%Y-%m-%d %H:%M:%S', ts/1000, 'unixepoch')";
     const defs = {
       snapshots: { sql: `SELECT ${t} AS time_utc, ts AS timestamp_ms, score, label, volume_usd, oi_usd, funding, fng, btc_price, eth_price, coins_up, coins_total FROM snapshots WHERE ts >= ? ORDER BY ts` },
@@ -436,14 +436,28 @@ class ScannerDB {
     };
     const def = defs[kind];
     if (!def) throw new Error('Unknown export: ' + kind);
+    return def;
+  }
+
+  // The whole export as text (used on the phone, where there is no file handle to stream into).
+  csvText(kind, sinceMs = 0) {
+    const def = this._csvDef(kind);
+    let out = '\ufeff', header = false, rows = 0;
+    for (const r of this.db.prepare(def.sql).iterate(sinceMs)) {
+      if (!header) { out += Object.keys(r).join(',') + '\r\n'; header = true; }
+      out += Object.values(r).map(csvEsc).join(',') + '\r\n';
+      rows++;
+    }
+    if (!header) out += 'no_data\r\n';
+    return { text: out, rows };
+  }
+
+  exportCsv(kind, file, sinceMs = 0) {
+    const def = this._csvDef(kind);
     fs.mkdirSync(path.dirname(file), { recursive: true });
     const fd = fs.openSync(file, 'w');
     let rows = 0, buf = '﻿', header = false;
-    const esc = (v) => {
-      if (v == null) return '';
-      const s = typeof v === 'number' ? String(Math.round(v * 1e8) / 1e8) : String(v);
-      return /[",\r\n]/.test(s) ? '"' + s.replace(/"/g, '""') + '"' : s;
-    };
+    const esc = csvEsc;
     try {
       for (const r of this.db.prepare(def.sql).iterate(sinceMs)) {
         if (!header) { buf += Object.keys(r).join(',') + '\r\n'; header = true; }
@@ -456,6 +470,12 @@ class ScannerDB {
     } finally { fs.closeSync(fd); }
     return { file, rows };
   }
+}
+
+function csvEsc(v) {
+  if (v == null) return '';
+  const s = typeof v === 'number' ? String(Math.round(v * 1e8) / 1e8) : String(v);
+  return /[",\r\n]/.test(s) ? '"' + s.replace(/"/g, '""') + '"' : s;
 }
 
 function stamp() { return new Date().toISOString().replace(/[:T]/g, '-').slice(0, 19); }

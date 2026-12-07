@@ -1,0 +1,17 @@
+
+android {
+    signingConfigs {
+        msp {
+            storeFile file('../../signing/msp.keystore')
+            storePassword 'marketscanner'
+            keyAlias 'msp'
+            keyPassword 'marketscanner'
+        }
+    }
+    buildTypes {
+        release {
+            signingConfig signingConfigs.msp
+            minifyEnabled false
+        }
+    }
+}

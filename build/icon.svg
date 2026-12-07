@@ -1,11 +1,18 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512">
   <defs>
-    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#15222a"/><stop offset="1" stop-color="#0a1014"/></linearGradient>
-    <linearGradient id="g" x1="0" y1="0" x2="1" y2="0"><stop offset="0" stop-color="#e0494a"/><stop offset=".5" stop-color="#d6ac4f"/><stop offset="1" stop-color="#1fb454"/></linearGradient>
+    <linearGradient id="tile" x1="0" y1="0" x2="0.9" y2="1"><stop offset="0" stop-color="#1b2c36"/><stop offset="1" stop-color="#091015"/></linearGradient>
+    <linearGradient id="gold" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#f3d27a"/><stop offset="1" stop-color="#c8962f"/></linearGradient>
+    <linearGradient id="trend" x1="0" y1="0" x2="1" y2="0"><stop offset="0" stop-color="#e0494a"/><stop offset=".45" stop-color="#d6ac4f"/><stop offset="1" stop-color="#27d06a"/></linearGradient>
+    <clipPath id="r"><rect x="14" y="14" width="484" height="484" rx="112"/></clipPath>
   </defs>
-  <rect x="16" y="16" width="480" height="480" rx="108" fill="url(#bg)" stroke="#2a3b45" stroke-width="6"/>
-  <path d="M96 332a160 160 0 0 1 320 0" fill="none" stroke="url(#g)" stroke-width="44" stroke-linecap="round"/>
-  <path d="M256 332L330 206" stroke="#e8eff3" stroke-width="18" stroke-linecap="round"/>
-  <circle cx="256" cy="332" r="30" fill="#0a1014" stroke="#e8eff3" stroke-width="14"/>
-  <path d="M132 410l64-38 52 22 66-52 70 30" fill="none" stroke="#d6ac4f" stroke-width="16" stroke-linecap="round" stroke-linejoin="round" opacity=".9"/>
+  <rect x="14" y="14" width="484" height="484" rx="112" fill="url(#tile)"/>
+  <rect x="14" y="14" width="484" height="484" rx="112" fill="none" stroke="#d6ac4f" stroke-opacity=".55" stroke-width="5"/>
+  <g clip-path="url(#r)" opacity=".10" stroke="#9fb4c0" stroke-width="2"><path d="M0 150H512M0 256H512M0 362H512M128 0V512M256 0V512M384 0V512"/></g>
+  <!-- N: three strokes, the right stroke is the one that rises -->
+  <path d="M96 346V150L236 346V150" fill="none" stroke="#f1f6f9" stroke-width="50" stroke-linecap="round" stroke-linejoin="round"/>
+  <!-- S: gold, overlapping the N's right leg -->
+  <path d="M410 190C410 150 380 134 344 134C304 134 276 156 276 192C276 226 300 242 342 258C386 274 412 290 412 326C412 364 382 384 342 384C302 384 274 364 270 326" fill="none" stroke="url(#gold)" stroke-width="46" stroke-linecap="round" stroke-linejoin="round"/>
+  <!-- trend line under the letters -->
+  <path d="M70 438L150 414L206 428L292 388L360 402L442 352" fill="none" stroke="url(#trend)" stroke-width="16" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M410 346L448 348L440 386Z" fill="#27d06a"/>
 </svg>

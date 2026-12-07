@@ -1,0 +1,23 @@
+{
+  "name": "market-scanner-pro-mobile",
+  "version": "1.1.0",
+  "private": true,
+  "description": "Android build of Market Scanner Pro (Capacitor). The scanner engine runs inside the phone.",
+  "scripts": {
+    "build:web": "node build-web.js"
+  },
+  "dependencies": {
+    "@capacitor/android": "^7.0.0",
+    "@capacitor/app": "^7.0.0",
+    "@capacitor/core": "^7.0.0",
+    "@capacitor/filesystem": "^7.0.0",
+    "@capacitor/local-notifications": "^7.0.0",
+    "@capacitor/share": "^7.0.0"
+  },
+  "devDependencies": {
+    "@capacitor/cli": "^7.0.0",
+    "esbuild": "^0.25.0",
+    "events": "^3.3.0",
+    "sql.js": "^1.12.0"
+  }
+}

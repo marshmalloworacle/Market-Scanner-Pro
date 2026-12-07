@@ -3,9 +3,10 @@
 // and saves snapshots to SQLite. Keeps working (and keeps the last good numbers) when an exchange drops.
 
 const { EventEmitter } = require('events');
-const { ALL, fetchFearGreed } = require('./exchanges');
+const { ALL, fetchFearGreed, setNetworkOptions } = require('./exchanges');
 const S = require('./sentiment');
 const { MIN, HOUR } = require('./db');
+const windowvol = require('./windowvol');
 
 const STALE_MS = 3 * MIN;       // a reading older than this is excluded from the aggregate
 const BTC = 'BTC', ETH = 'ETH';
@@ -17,6 +18,7 @@ class Scanner extends EventEmitter {
     this.demo = demo;
     this.log = log;
     this.settings = db.getSettings();
+    setNetworkOptions(this.settings.network);
     this.venues = {};          // id -> state
     for (const id of Object.keys(ALL)) {
       this.venues[id] = { id, name: ALL[id].name, status: 'idle', coins: [], slow: {}, lastOk: 0, lastSlowOk: 0, lastError: null, latencyMs: null, errors: 0 };
@@ -33,6 +35,7 @@ class Scanner extends EventEmitter {
     this.alertCool = {};
     this.running = false;
     this.demoTick = 0;
+    this.winVol = null; this.winVolAt = 0; this.winVolError = null; this.winVolBusy = false;
   }
 
   start() {
@@ -49,6 +52,7 @@ class Scanner extends EventEmitter {
 
   applySettings(next) {
     this.settings = next;
+    setNetworkOptions(next.network);
     this.state = null;
     this._publish();
   }
@@ -93,6 +97,7 @@ class Scanner extends EventEmitter {
 
   async pollSlow() {
     const s = this.settings;
+    this._refreshWindowVol();
     if (this.demo) return;
     const ids = Object.keys(ALL).filter((id) => s.exchanges[id] && s.exchanges[id].enabled);
     await Promise.all(ids.map(async (id) => {
@@ -102,6 +107,19 @@ class Scanner extends EventEmitter {
       catch (e) { v.slowError = e.message; }
     }));
     this._publish();
+  }
+
+  // ---- hourly-window volume (1h..24h per coin) ----------------------------------------------
+  async _refreshWindowVol() {
+    const s = this.settings.windowVolume;
+    if (!s.enabled || this.winVolBusy || !this._latestMerged || !this._latestMerged.length) return;
+    if (this.winVol && Date.now() - this.winVolAt < s.refreshMin * MIN && this.winVol.depth >= Math.min(s.depth, this._latestMerged.length)) return;
+    this.winVolBusy = true;
+    try {
+      this.winVol = this.demo ? windowvol.demo(this._latestMerged, s.depth, this.demoTick) : await windowvol.measure(this.venues, this._latestMerged, s.depth, { log: this.log });
+      this.winVolAt = Date.now(); this.winVolError = null;
+    } catch (e) { this.winVolError = e.message; this.winVolAt = Date.now() - (s.refreshMin - 1) * MIN; }
+    finally { this.winVolBusy = false; }
   }
 
   // ---- aggregate ----------------------------------------------------------------------
@@ -156,8 +174,9 @@ class Scanner extends EventEmitter {
       btc: btc ? btc.price : null, eth: eth ? eth.price : null, btcChange: btc ? btc.changePct : null, ethChange: eth ? eth.changePct : null,
       coinsUp: up, coinsTotal: total, bullPct, spread,
       venues: venueCards,
-      coins: merged.slice(0, 150).map((c) => ({ symbol: c.symbol, volumeUsd: c.volumeUsd, changePct: c.changePct, price: c.price, funding: c.funding, oiUsd: c.oiUsd, venues: c.venues })),
+      coins: merged.slice(0, s.stateCoins).map((c) => ({ symbol: c.symbol, volumeUsd: c.volumeUsd, changePct: c.changePct, price: c.price, funding: c.funding, oiUsd: c.oiUsd, venues: c.venues })),
       totalCoins: merged.length,
+      windowVol: this.winVol, windowVolError: this.winVolError,
       unacked: this.db.unackedAlerts()
     };
     this._latestMerged = merged;
@@ -165,6 +184,7 @@ class Scanner extends EventEmitter {
     this._latestVenueCards = venueCards;
     this._afterPublish(now);
     this.emit('state', this.state);
+    this._refreshWindowVol();
   }
 
   venues_fresh() {
@@ -330,8 +350,10 @@ class Scanner extends EventEmitter {
       const v = this.venues[id];
       if (!this.settings.exchanges[id].enabled) { v.status = 'off'; continue; }
       const sc = id === 'binance' ? 1 : id === 'bybit' ? 0.7 : id === 'okx' ? 0.45 : 0.3;
-      v.coins = symbols.map((s, i) => {
-        const vol = (5e9 / (i + 1.5)) * sc * (1 + 0.1 * Math.sin(this.demoTick / 7 + i));
+      const extra = Array.from({ length: 640 }, (_, j) => 'C' + String(j + 1).padStart(3, '0'));
+      v.coins = symbols.concat(extra).map((s, i) => {
+        if (!base[s]) base[s] = 0.5 + (i % 17);
+        const vol = (5e9 / Math.pow(i + 1.5, i < 20 ? 1 : 1.35)) * sc * (1 + 0.1 * Math.sin(this.demoTick / 7 + i));
         const chg = wave * (1 + (i % 4) * 0.25) + ((i * 37 + k * 11) % 9 - 4) * 0.6 + (i % 3 === 0 ? 0.8 : -0.4);
         return { symbol: s, venueSymbol: s + 'USDT', price: base[s] * (1 + chg / 100), changePct: chg, volumeUsd: vol, funding: 0.0001 + wave * 0.00004, oiUsd: vol * 0.6 };
       });

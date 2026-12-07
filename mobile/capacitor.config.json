@@ -1,0 +1,11 @@
+{
+  "appId": "com.oilquest.marketscannerpro",
+  "appName": "Market Scanner Pro",
+  "webDir": "www",
+  "backgroundColor": "#0a1014",
+  "android": { "allowMixedContent": false },
+  "plugins": {
+    "CapacitorHttp": { "enabled": true },
+    "LocalNotifications": { "iconColor": "#D6AC4F" }
+  }
+}

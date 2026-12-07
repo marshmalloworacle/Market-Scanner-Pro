@@ -6,11 +6,11 @@ const http = require('http');
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
-const { ScannerDB, HOUR, DAY } = require('./src/engine/db');
+const { ScannerDB } = require('./src/engine/db');
+const { createApi } = require('./src/engine/api');
 const { Scanner } = require('./src/engine/scanner');
 
 const MIME = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.svg': 'image/svg+xml', '.png': 'image/png', '.ico': 'image/x-icon', '.json': 'application/json' };
-const RANGES = { '1h': [HOUR, 60e3], '24h': [DAY, 5 * 60e3], '7d': [7 * DAY, 30 * 60e3], '30d': [30 * DAY, 2 * HOUR], '90d': [90 * DAY, 6 * HOUR] };
 
 function defaultDataDir() {
   if (process.env.MSP_DATA_DIR) return process.env.MSP_DATA_DIR;
@@ -43,13 +43,11 @@ function createApp({ dataDir = defaultDataDir(), demo = false, port = 0, log = (
   scanner.on('signal', (s) => push('signal', s));
   scanner.on('backfilled', () => push('refresh', {}));
 
+  const ctx = { db, scanner, hooks, push };
+  const handle = createApi(ctx);
+
   async function api(req, res, url) {
     const p = url.pathname;
-    const qs = url.searchParams;
-    const range = RANGES[qs.get('range')] || RANGES['24h'];
-
-    if (p === '/api/diagnose') return send(res, 200, { ts: Date.now(), results: await require('./src/engine/exchanges').diagnose() });
-    if (p === '/api/state') return send(res, 200, scanner.state || { ready: false, venues: [], message: 'Connecting to the exchanges…' });
     if (p === '/api/stream') {
       res.writeHead(200, { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-store', Connection: 'keep-alive' });
       res.write('retry: 3000\n\n');
@@ -59,47 +57,9 @@ function createApp({ dataDir = defaultDataDir(), demo = false, port = 0, log = (
       req.on('close', () => { clearInterval(hb); clients.delete(res); });
       return;
     }
-    if (p === '/api/history') return send(res, 200, { range: qs.get('range') || '24h', rows: db.history(range[0], range[1]) });
-    if (p === '/api/exchange-history') return send(res, 200, { rows: db.exchangeHistory(range[0], range[1]) });
-    if (p === '/api/hot') return send(res, 200, { rows: db.hotCoins(range[0], Math.min(60, Number(qs.get('limit')) || 20)) });
-    if (p === '/api/alerts') return send(res, 200, { rows: db.alerts(150), unacked: db.unackedAlerts() });
-    if (p === '/api/alerts/ack' && req.method === 'POST') { db.ackAlerts(); return send(res, 200, { ok: true }); }
-    if (p === '/api/signals') return send(res, 200, { rows: db.signals(300), stats: db.signalStats() });
-    if (p === '/api/settings' && req.method === 'GET') return send(res, 200, db.getSettings());
-    if (p === '/api/settings' && req.method === 'POST') {
-      const next = db.saveSettings(await readBody(req));
-      scanner.applySettings(next);
-      if (hooks.onSettings) hooks.onSettings(next);
-      return send(res, 200, next);
-    }
-    if (p === '/api/db/info') return send(res, 200, db.info());
-    if (p === '/api/db/backup' && req.method === 'POST') return send(res, 200, db.manualBackup());
-    if (p === '/api/db/maintain' && req.method === 'POST') return send(res, 200, db.maintain());
-    if (p === '/api/db/compact' && req.method === 'POST') return send(res, 200, db.compact());
-    if (p === '/api/db/restore' && req.method === 'POST') {
-      const body = await readBody(req);
-      let src = body.file;
-      if (body.name) {
-        const hit = db.listBackups().find((b) => b.name === path.basename(String(body.name)));
-        if (!hit) throw new Error('Backup not found');
-        src = hit.file;
-      }
-      if (!src) throw new Error('Choose a backup to restore');
-      scanner.stop();
-      let out;
-      try { out = db.restoreFrom(src); } finally { scanner.settings = db.getSettings(); scanner.state = null; scanner.start(); }
-      push('refresh', {});
-      return send(res, 200, out);
-    }
-    if (p === '/api/export' && req.method === 'POST') {
-      const body = await readBody(req);
-      const kinds = body.kind === 'all' ? ['snapshots', 'hourly', 'exchanges', 'volume', 'alerts', 'signals'] : [body.kind];
-      const since = body.days ? Date.now() - Number(body.days) * DAY : 0;
-      const stamp = new Date().toISOString().slice(0, 10);
-      const files = kinds.map((k) => db.exportCsv(k, path.join(db.exportDir, `market-scanner-${k}-${stamp}.csv`), since));
-      return send(res, 200, { files, folder: db.exportDir });
-    }
-    return send(res, 404, { error: 'Not found' });
+    const body = req.method === 'POST' ? await readBody(req) : {};
+    const r = await handle(req.method, p, url.searchParams, body);
+    return send(res, r.status, r.body);
   }
 
   const server = http.createServer(async (req, res) => {

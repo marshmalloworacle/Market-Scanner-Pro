@@ -29,41 +29,79 @@ const preferred = {};   // base -> host that last worked
 // exactly like a browser). Plain Node fetch ignores the Windows proxy, which is why it can fail where Chrome works.
 const doFetch = (...a) => (globalThis.MSP_FETCH || fetch)(...a);
 
+// Secure-DNS backup route (desktop only): used when the provider's DNS cannot find or reach an exchange.
+let dohModule = null;
+try { dohModule = require('./doh'); } catch { /* not available (e.g. on the phone) */ }
+const dohFetcher = () => globalThis.MSP_DOH_FETCH || (dohModule && dohModule.dohFetch) || null;
+const netOpts = { secureDnsFallback: true };
+function setNetworkOptions(o) { if (o && typeof o.secureDnsFallback === 'boolean') netOpts.secureDnsFallback = o.secureDnsFallback; }
+const dohUntil = new Map();     // hostname -> time until which the secure-DNS route is tried first
+const routeOf = {};             // hostname -> 'system' | 'secure-dns' (last successful route)
+const DOH_STICKY_MS = 10 * 60 * 1000;
+const DOH_TRIGGERS = ['dns', 'timeout', 'refused', 'reset', 'cert'];   // symptoms of a blocked or poisoned lookup
+
 // Turn low-level network errors into something a person can act on.
 function explain(e) {
   if (e && e.userMessage) return e;
   const c = e && e.cause;
   const code = String((c && (c.code || c.message)) || '') + ' ' + String((e && e.message) || '');
-  let msg;
-  if (e && e.name === 'AbortError') msg = 'Timed out (slow or blocked connection)';
-  else if (/ENOTFOUND|EAI_AGAIN|NAME_NOT_RESOLVED/i.test(code)) msg = 'Cannot find the exchange address (DNS). Check your internet or VPN';
-  else if (/TUNNEL|PROXY/i.test(code)) msg = 'Your proxy or VPN refused the connection to the exchange. Try switching VPN server or turning it off';
-  else if (/ECONNREFUSED|CONNECTION_REFUSED/i.test(code)) msg = 'Connection refused (firewall or proxy is blocking it)';
-  else if (/ETIMEDOUT|CONNECTION_TIMED_OUT|TIMED_OUT/i.test(code)) msg = 'Connection timed out (slow network, or the site is blocked)';
-  else if (/ECONNRESET|CONNECTION_RESET|CONNECTION_CLOSED|EPIPE|SOCKET/i.test(code)) msg = 'Connection was cut off (network, VPN or firewall)';
-  else if (/CERT|SSL|TLS|UNABLE_TO_VERIFY|SELF_SIGNED/i.test(code)) msg = 'Security certificate problem (antivirus or proxy is intercepting HTTPS)';
-  else if (/INTERNET_DISCONNECTED|NETWORK_CHANGED|ENETUNREACH|EHOSTUNREACH/i.test(code)) msg = 'No internet connection';
-  else msg = (e && e.message) || 'Unknown network error';
+  let msg, kind;
+  if (e && e.name === 'AbortError') [msg, kind] = ['Timed out (slow or blocked connection)', 'timeout'];
+  else if (/ENOTFOUND|EAI_AGAIN|NAME_NOT_RESOLVED/i.test(code)) [msg, kind] = ['Cannot find the exchange address (DNS). Check your internet or VPN', 'dns'];
+  else if (/TUNNEL|PROXY/i.test(code)) [msg, kind] = ['Your proxy or VPN refused the connection to the exchange. Try switching VPN server or turning it off', 'proxy'];
+  else if (/ECONNREFUSED|CONNECTION_REFUSED/i.test(code)) [msg, kind] = ['Connection refused (firewall or proxy is blocking it)', 'refused'];
+  else if (/ETIMEDOUT|CONNECTION_TIMED_OUT|TIMED_OUT/i.test(code)) [msg, kind] = ['Connection timed out (slow network, or the site is blocked)', 'timeout'];
+  else if (/ECONNRESET|CONNECTION_RESET|CONNECTION_CLOSED|EPIPE|SOCKET/i.test(code)) [msg, kind] = ['Connection was cut off (network, VPN or firewall)', 'reset'];
+  else if (/CERT|SSL|TLS|UNABLE_TO_VERIFY|SELF_SIGNED/i.test(code)) [msg, kind] = ['Security certificate problem (antivirus or proxy is intercepting HTTPS)', 'cert'];
+  else if (/INTERNET_DISCONNECTED|NETWORK_CHANGED|ENETUNREACH|EHOSTUNREACH/i.test(code)) [msg, kind] = ['No internet connection', 'offline'];
+  else [msg, kind] = [(e && e.message) || 'Unknown network error', 'other'];
   const out = new Error(msg);
-  out.userMessage = true; out.status = e && e.status;
+  out.userMessage = true; out.status = e && e.status; out.kind = (e && e.kind) || kind;
   return out;
 }
 
-async function once(url, timeoutMs) {
+// One request through one network route. The timer is a hard stop even if the route ignores the abort signal.
+async function attempt(fetchFn, url, timeoutMs) {
   const ctl = new AbortController();
-  const timer = setTimeout(() => ctl.abort(), timeoutMs);
-  try {
-    const res = await doFetch(url, { signal: ctl.signal, headers: { 'User-Agent': UA, Accept: 'application/json' } });
+  let timer;
+  const hardStop = new Promise((_, rej) => { timer = setTimeout(() => { ctl.abort(); const e = new Error('Timed out'); e.name = 'AbortError'; rej(e); }, timeoutMs); });
+  const work = (async () => {
+    const res = await fetchFn(url, { signal: ctl.signal, headers: { 'User-Agent': UA, Accept: 'application/json' } });
     if (!res.ok) {
       let body = '';
       try { body = (await res.text()).slice(0, 160); } catch { /* ignore */ }
       const err = new Error(`HTTP ${res.status}${res.status === 451 || res.status === 403 ? ' (blocked in your region or by your network)' : ''}${body ? ': ' + body : ''}`);
-      err.status = res.status; err.userMessage = true;
+      err.status = res.status; err.userMessage = true; err.kind = 'http';
       throw err;
     }
-    return await res.json();
-  } catch (e) { throw explain(e); }
+    return res.json();
+  })();
+  work.catch(() => {});      // avoid an unhandled rejection if the hard stop wins
+  try { return await Promise.race([work, hardStop]); }
+  catch (e) { throw explain(e); }
   finally { clearTimeout(timer); }
+}
+
+async function once(url, timeoutMs) {
+  let host = '';
+  try { host = new URL(url).hostname; } catch { /* keep empty */ }
+  const doh = dohFetcher();
+  const canDoh = netOpts.secureDnsFallback && !!doh && !!host;
+  const preferDoh = canDoh && (dohUntil.get(host) || 0) > Date.now();
+  if (preferDoh) {
+    try { const r = await attempt(doh, url, Math.min(timeoutMs, 15000)); routeOf[host] = 'secure-dns'; return r; }
+    catch (e) { if (!DOH_TRIGGERS.includes(e.kind)) throw e; /* otherwise try the normal route below */ }
+  }
+  try { const r = await attempt(doFetch, url, timeoutMs); routeOf[host] = 'system'; dohUntil.delete(host); return r; }
+  catch (e) {
+    if (!canDoh || preferDoh || !DOH_TRIGGERS.includes(e.kind)) throw e;
+    try { const r = await attempt(doh, url, Math.min(timeoutMs, 15000)); dohUntil.set(host, Date.now() + DOH_STICKY_MS); routeOf[host] = 'secure-dns'; return r; }
+    catch (e2) {
+      const err = new Error(`${e.message}. The secure DNS backup also failed: ${e2.message}`);
+      err.userMessage = true; err.kind = e.kind; err.status = e.status;
+      throw err;
+    }
+  }
 }
 
 async function getJson(url, timeoutMs = 25000) {
@@ -93,7 +131,7 @@ async function getJson(url, timeoutMs = 25000) {
 async function diagnose() {
   const t = async (id, name, url) => {
     const t0 = Date.now();
-    try { await getJson(url, 20000); return { id, name, ok: true, ms: Date.now() - t0, host: preferred[Object.keys(MIRRORS).find((b) => url.startsWith(b))] || null }; }
+    try { await getJson(url, 20000); const h = new URL(url).hostname; return { id, name, ok: true, ms: Date.now() - t0, route: routeOf[h] || null }; }
     catch (e) { return { id, name, ok: false, ms: Date.now() - t0, error: e.message }; }
   };
   const net = async () => {
@@ -319,4 +357,4 @@ async function fetchFearGreed() {
 
 const ALL = { binance, bybit, okx, bitget };
 
-module.exports = { ALL, fetchFearGreed, parseBinance, parseBybit, parseOkx, parseBitget, getJson, diagnose, explain, HOSTS, MIRRORS, _preferred: preferred };
+module.exports = { ALL, fetchFearGreed, parseBinance, parseBybit, parseOkx, parseBitget, getJson, diagnose, explain, setNetworkOptions, HOSTS, MIRRORS, _preferred: preferred, _dohUntil: dohUntil };
