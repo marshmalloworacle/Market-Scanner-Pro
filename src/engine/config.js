@@ -30,6 +30,7 @@ const DEFAULTS = {
     days: [1, 2, 3, 5, 7, 14, 30],
     coins: [40, 80, 150, 200, 300, 500, 600]
   },
+  background: { enabled: true },      // Android: keep collecting with the screen off (foreground service)
   windowVolume: { enabled: true, depth: 150, refreshMin: 5 },   // real 1h-24h traded volume per coin (measured from hourly candles)
   alerts: {
     enabled: true,
@@ -74,6 +75,7 @@ function sanitize(s) {
   s.view.hours = list(s.view.hours, 1, 720, DEFAULTS.view.hours);
   s.view.days = list(s.view.days, 1, 365, DEFAULTS.view.days);
   s.view.coins = list(s.view.coins, 10, 2000, DEFAULTS.view.coins);
+  s.background.enabled = s.background.enabled !== false;
   s.windowVolume.enabled = s.windowVolume.enabled !== false;
   s.windowVolume.depth = Math.round(n(s.windowVolume.depth, 20, 400, 150));
   s.windowVolume.refreshMin = Math.round(n(s.windowVolume.refreshMin, 2, 60, 5));

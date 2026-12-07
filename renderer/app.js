@@ -54,10 +54,11 @@ const VENUE_COLORS = { binance: '--c4', bybit: '--c1', okx: '--c3', bitget: '--c
 const venueColor = (id) => css(VENUE_COLORS[id] || '--c1');
 const VENUE_NAMES = { binance: 'Binance', bybit: 'Bybit', okx: 'OKX', bitget: 'Bitget' };
 const venueName = (id) => VENUE_NAMES[id] || id;
-const S = { page: 'overview', range: '1d', volN: 80, volWin: 24, live: null, settings: null, connected: false, data: {}, unacked: 0 };
+const S = { coin: 'BTC', coinIv: '1h', coinData: null, coinSeq: 0, page: 'overview', range: '1d', volN: 80, volWin: 24, live: null, settings: null, connected: false, data: {}, unacked: 0 };
 const PAGES = [
   ['overview', 'Overview', 'M3 12h4l3-8 4 16 3-8h4', 'The market mood right now, and how it got here'],
   ['volume', 'Volume', 'M4 20V10M10 20V4M16 20v-7M22 20V8', 'Where traders are putting their money'],
+  ['coin', 'Coin', 'M4 19V9M9 19V5M14 19v-7M19 19V8M2 21h20', 'One coin: price, volume, long/short crowd, open interest and funding'],
   ['exchanges', 'Exchanges', 'M3 7h18M3 12h18M3 17h18', 'Each exchange on its own, side by side'],
   ['signals', 'Signals & alerts', 'M12 3a6 6 0 0 0-6 6v4l-2 3h16l-2-3V9a6 6 0 0 0-6-6zM10 20a2 2 0 0 0 4 0', 'What the scanner flagged, and whether it was right'],
   ['data', 'Data & backup', 'M4 6c0-1.7 3.6-3 8-3s8 1.3 8 3-3.6 3-8 3-8-1.3-8-3zm0 0v6c0 1.7 3.6 3 8 3s8-1.3 8-3V6M4 12v6c0 1.7 3.6 3 8 3s8-1.3 8-3v-6', 'Your saved history, backups and exports'],
@@ -215,6 +216,7 @@ function drawTreemap(host, coins, n, win = '24h') {
     showTip(`<b>${esc(c.symbol)}/USDT · ${price(c.price)}</b><div class="r2"><span>${win} change</span><span class="${dirClass(c.changePct)}">${arrow(c.changePct)}${pct(c.changePct)}</span></div><div class="r2"><span>${win} volume</span><span>${usd(c.volumeUsd)}</span></div><div class="r2"><span>Share of market</span><span>${(c.volumeUsd / total * 100).toFixed(2)}%</span></div>${c.funding != null ? `<div class="r2"><span>Funding</span><span>${(c.funding * 100).toFixed(4)}%</span></div>` : ''}${ven}`, e.clientX, e.clientY);
   };
   host.onmouseleave = hideTip;
+  host.onclick = (e) => { const b = e.target.closest('.tile'); if (b) openCoin(tiles[+b.dataset.i].c.symbol); };
 }
 
 // Coins shown on the Volume page: the chosen top-N, measured over the chosen window (24h = exchange total).
@@ -276,6 +278,103 @@ function rangeSwitch() {
   });
   return b;
 }
+
+// ------------------------------------------------------------------ one coin in detail
+function candleChart(host, w, candles, o = {}) {
+  if (!candles.length) { host.innerHTML = '<div class="empty">No price history for this coin from the connected exchanges.</div>'; return; }
+  const H = o.height || 360, VH = 72, gap = 10, m = { l: 62, r: 10, t: 10, b: 24 };
+  const PB = H - m.b - VH - gap;                       // bottom of price pane
+  const n = candles.length, plotW = w - m.l - m.r, step = plotW / n, bw = Math.max(1, Math.min(14, step * 0.68));
+  let lo = Math.min(...candles.map((c) => c.l)), hi = Math.max(...candles.map((c) => c.h));
+  const padv = (hi - lo) * 0.06 || hi * 0.01 || 1; lo -= padv; hi += padv;
+  const X = (i) => m.l + step * (i + 0.5), Y = (v) => m.t + (1 - (v - lo) / (hi - lo)) * (PB - m.t);
+  const vmax = Math.max(...candles.map((c) => c.q || c.v || 0)) || 1, VY = (v) => H - m.b - (v / vmax) * (VH - 4);
+  const up = css('--bull'), dn = css('--bear');
+  let g = '';
+  for (let i = 0; i <= 4; i++) { const v = lo + ((hi - lo) * i) / 4; g += `<line class="grid-l" x1="${m.l}" x2="${w - m.r}" y1="${Y(v)}" y2="${Y(v)}"/><text x="${m.l - 8}" y="${Y(v) + 4}" text-anchor="end">${price(v)}</text>`; }
+  const nx = Math.max(2, Math.floor(plotW / 110)), span = candles[n - 1].t - candles[0].t, tf = span <= 36 * 36e5 ? (t) => new Date(t).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : (t) => new Date(t).toLocaleDateString([], { day: 'numeric', month: 'short' });
+  for (let i = 0; i <= nx; i++) { const idx = Math.min(n - 1, Math.round(((n - 1) * i) / nx)); g += `<text x="${X(idx)}" y="${H - 6}" text-anchor="${i === 0 ? 'start' : i === nx ? 'end' : 'middle'}">${tf(candles[idx].t)}</text>`; }
+  candles.forEach((c, i) => {
+    const col = c.c >= c.o ? up : dn, x = X(i);
+    g += `<line x1="${x.toFixed(1)}" x2="${x.toFixed(1)}" y1="${Y(c.h).toFixed(1)}" y2="${Y(c.l).toFixed(1)}" stroke="${col}" stroke-width="1"/>`;
+    const y1 = Y(Math.max(c.o, c.c)), y2 = Y(Math.min(c.o, c.c));
+    g += `<rect x="${(x - bw / 2).toFixed(1)}" y="${y1.toFixed(1)}" width="${bw.toFixed(1)}" height="${Math.max(1, y2 - y1).toFixed(1)}" fill="${col}"/>`;
+    const vv = c.q || c.v || 0;
+    g += `<rect x="${(x - bw / 2).toFixed(1)}" y="${VY(vv).toFixed(1)}" width="${bw.toFixed(1)}" height="${Math.max(1, H - m.b - VY(vv)).toFixed(1)}" fill="${col}" opacity=".45"/>`;
+  });
+  const last = candles[n - 1];
+  g += `<line x1="${m.l}" x2="${w - m.r}" y1="${Y(last.c)}" y2="${Y(last.c)}" stroke="${last.c >= last.o ? up : dn}" stroke-dasharray="4 3" opacity=".8"/>`;
+  g += `<text x="${w - m.r}" y="${Math.max(m.t + 10, Y(last.c) - 4)}" text-anchor="end" style="font-weight:700;fill:${last.c >= last.o ? up : dn}">${price(last.c)}</text>`;
+  const svg = el(`<svg viewBox="0 0 ${w} ${H}" height="${H}" role="img" aria-label="Price candles and volume for ${esc(o.symbol || '')}" style="touch-action:pan-y">${g}<line id="cx" y1="${m.t}" y2="${H - m.b}" stroke="${css('--muted')}" stroke-dasharray="3 3" style="display:none"/><rect x="${m.l}" y="0" width="${plotW}" height="${H}" fill="transparent"/></svg>`);
+  const cx = svg.querySelector('#cx');
+  const hover = (e) => {
+    const r = svg.getBoundingClientRect(), px = ((e.clientX - r.left) / r.width) * w;
+    const i = clamp(Math.floor((px - m.l) / step), 0, n - 1), c = candles[i];
+    cx.setAttribute('x1', X(i)); cx.setAttribute('x2', X(i)); cx.style.display = '';
+    const ch = c.o ? (c.c / c.o - 1) * 100 : null;
+    showTip(`<b>${tipTime(c.t)}</b><div class="r2"><span>Open</span><span>${price(c.o)}</span></div><div class="r2"><span>High</span><span>${price(c.h)}</span></div><div class="r2"><span>Low</span><span>${price(c.l)}</span></div><div class="r2"><span>Close</span><span>${price(c.c)}</span></div><div class="r2"><span>Change</span><span class="${dirClass(ch)}">${pct(ch)}</span></div><div class="r2"><span>Volume</span><span>${c.q ? usd(c.q, 1) : (c.v || 0).toLocaleString()}</span></div>`, e.clientX, e.clientY);
+  };
+  svg.addEventListener('pointermove', hover); svg.addEventListener('pointerdown', hover);
+  svg.addEventListener('pointerleave', () => { cx.style.display = 'none'; hideTip(); });
+  host.appendChild(svg);
+}
+
+const RATIO_SOURCES = [
+  ['binance', 'Binance, all accounts', '--c1'],
+  ['binanceTop', 'Binance, top traders (by position size)', '--c2'],
+  ['bybit', 'Bybit, all accounts', '--c3']
+];
+function spanRange(pts) { if (pts.length < 2) return '24h'; return Math.max(1, Math.round((pts[pts.length - 1][0] - pts[0][0]) / 36e5)) + 'h'; }
+function crowdWord(long) { return long >= 58 ? 'Mostly long' : long >= 53 ? 'Leaning long' : long <= 42 ? 'Mostly short' : long <= 47 ? 'Leaning short' : 'Balanced'; }
+
+function renderCoinHead() {
+  const host = $('#cHead'); if (!host) return;
+  const st = S.live, c = st && st.coins.find((x) => x.symbol === S.coin);
+  const chips = st ? st.coins.slice(0, 10).map((x) => `<button type="button" class="chip" data-coin="${esc(x.symbol)}" aria-pressed="${x.symbol === S.coin}">${esc(x.symbol)}</button>`).join('') : '';
+  const ven = c ? Object.entries(c.venues || {}).sort((a, b) => b[1] - a[1]).map(([id, v]) => `<span class="vtag"><i style="background:${venueColor(id)}"></i>${esc(venueName(id))} ${usd(v, 1)}</span>`).join('') : '';
+  host.innerHTML = `<div class="chead"><div class="csym">${esc(S.coin)}<small>/USDT</small></div>${c ? `<div class="cprice num">${price(c.price)}</div><div class="cchg ${dirClass(c.changePct)}">${arrow(c.changePct)}${pct(c.changePct)} <small>24h</small></div>` : '<div class="hint">Not in the live list right now, showing exchange data below.</div>'}</div>
+  ${c ? `<div class="cstats"><div><span>24h volume</span><b>${usd(c.volumeUsd, 1)}</b></div><div><span>Open interest</span><b>${c.oiUsd != null ? usd(c.oiUsd, 1) : '–'}</b></div><div><span>Funding (8h)</span><b class="${dirClass(c.funding)}">${c.funding != null ? (c.funding * 100).toFixed(4) + '%' : '–'}</b></div></div><div class="vtags">${ven}</div>` : ''}
+  <div class="chips" role="group" aria-label="Busiest coins">${chips}</div>`;
+}
+
+function renderCoinCharts() {
+  const d = S.coinData; if (!d || d.symbol !== S.coin) return;
+  mountChart($('#cCandles'), (h, w) => candleChart(h, w, d.candles, { symbol: d.symbol }));
+  const have = RATIO_SOURCES.filter(([k]) => d.ratios[k] && d.ratios[k].length);
+  const series = have.map(([k, name, col]) => ({ name, color: css(col), pts: d.ratios[k].map((r) => [r.t, r.long]) }));
+  $('#cRatioLegend').innerHTML = have.length > 1 ? have.map(([, name, col]) => `<span class="lg-i"><i style="background:var(${col})"></i>${esc(name)}</span>`).join('') : '';
+  if (series.length) {
+    const vals = series.flatMap((x) => x.pts.map((p) => p[1])), mn = Math.floor(Math.min(...vals, 50) - 2), mx = Math.ceil(Math.max(...vals, 50) + 2);
+    mountChart($('#cRatio'), (h, w) => lineChart(h, w, series, { height: 240, min: mn, max: mx, baseline: 50, fmt: (v) => v.toFixed(0) + '%', tipFmt: (v) => v.toFixed(1) + '% long', range: spanRange(series[0].pts), label: 'Share of traders who are long' }));
+  } else $('#cRatio').innerHTML = '<div class="empty">Long/short data is not available for this coin right now.</div>';
+  $('#cMeters').innerHTML = have.length ? have.map(([k, name]) => {
+    const r = d.ratios[k][d.ratios[k].length - 1], first = d.ratios[k][0], lr = r.short ? r.long / r.short : null;
+    return `<div class="cm-row"><span class="cm-name">${esc(name)}</span><div class="cm-bar" role="img" aria-label="${r.long.toFixed(1)}% long, ${r.short.toFixed(1)}% short"><i style="width:${r.long}%;background:var(--bull)"></i><i style="width:${r.short}%;background:var(--bear)"></i></div><span class="cm-val"><b class="up">${r.long.toFixed(1)}%</b> long · <b class="down">${r.short.toFixed(1)}%</b> short<small>${crowdWord(r.long)} · ratio ${lr ? lr.toFixed(2) : '–'} · ${r.long - first.long >= 0 ? '+' : ''}${(r.long - first.long).toFixed(1)} pts over this chart</small></span></div>`;
+  }).join('') : '';
+  mountChart($('#cOi'), (h, w) => d.oi.length ? lineChart(h, w, [{ name: 'Open interest', color: css('--gold'), pts: d.oi.map((r) => [r.t, r.v]) }], { height: 200, area: true, fmt: (v) => usd(v, 1), tipFmt: (v) => usd(v), range: spanRange(d.oi.map((r) => [r.t])), label: 'Open interest' }) : (h.innerHTML = '<div class="empty">Open interest history is not available for this coin right now.</div>'));
+  mountChart($('#cFund'), (h, w) => d.funding.length ? lineChart(h, w, [{ name: 'Funding rate', color: css('--c4'), pts: d.funding.map((r) => [r.t, r.r * 100]) }], { height: 200, baseline: 0, fmt: (v) => v.toFixed(3) + '%', tipFmt: (v) => v.toFixed(4) + '%', range: '720h', label: 'Funding rate' }) : (h.innerHTML = '<div class="empty">Funding history is not available for this coin right now.</div>'));
+  const errs = Object.entries(d.errors || {});
+  const src = [d.priceSource && 'Price and volume: ' + d.priceSource, d.oiSource && 'Open interest: ' + d.oiSource].filter(Boolean).join(' · ');
+  $('#cNote').innerHTML = `<div class="hint">${src ? esc(src) + '. ' : ''}Updated ${new Date(d.ts).toLocaleTimeString()}.${errs.length ? ' Some parts could not load: ' + esc(errs.map(([k, v]) => k.replace(/([A-Z])/g, ' $1').toLowerCase() + ' (' + v + ')').join('; ')) : ''}</div>`;
+}
+
+async function loadCoin(quiet) {
+  if (S.page !== 'coin') return;
+  const seq = ++S.coinSeq, sym = S.coin, iv = S.coinIv;
+  if (!quiet) { S.coinData = null; ['cCandles', 'cRatio', 'cOi', 'cFund'].forEach((id) => { const h = $('#' + id); if (h) h.innerHTML = '<div class="empty">Loading…</div>'; }); }
+  try {
+    const d = await api('/api/coin?symbol=' + encodeURIComponent(sym) + '&interval=' + iv);
+    if (seq !== S.coinSeq || S.page !== 'coin') return;
+    S.coinData = d; renderCoinCharts();
+  } catch (e) {
+    if (seq !== S.coinSeq || S.page !== 'coin') return;
+    ['cCandles', 'cRatio', 'cOi', 'cFund'].forEach((id) => { const h = $('#' + id); if (h) h.innerHTML = ''; });
+    $('#cCandles').innerHTML = `<div class="empty">${esc(e.message)}<div class="row" style="justify-content:center;margin-top:10px"><button class="btn" id="cRetry" type="button">Try again</button></div></div>`;
+    const b = $('#cRetry'); if (b) b.onclick = () => loadCoin();
+  }
+}
+function openCoin(sym) { S.coinPicked = true; S.coin = String(sym).toUpperCase(); S.coinData = null; show('coin'); }
+setInterval(() => { if (S.page === 'coin') loadCoin(true); }, 30000);
 
 const PAGE = {
   overview: {
@@ -340,6 +439,7 @@ const PAGE = {
       $('#tmN').addEventListener('change', () => { S.volN = $('#tmN').value === 'all' ? 1e6 : +$('#tmN').value; $('#tmC').value = ''; changed(); });
       $('#tmC').addEventListener('change', () => { const n = Math.round(+$('#tmC').value); if (n >= 5) { S.volN = n; $('#tmN').value = ''; changed(); } });
       $('#tmW').addEventListener('change', () => { S.volWin = +$('#tmW').value; changed(); });
+      for (const id of ['#hotNow', '#hotHist']) $(id).addEventListener('click', (e) => { const r = e.target.closest('.hot-row'); const sym = r && r.querySelector('.sym'); if (sym) openCoin(sym.textContent); });
       renderLiveParts();
     }
   },
@@ -359,6 +459,30 @@ const PAGE = {
     }
   },
 
+  coin: {
+    mount(v) {
+      if (!S.coinPicked && S.live && S.live.coins && S.live.coins.length && !S.live.coins.some((c) => c.symbol === S.coin)) S.coin = S.live.coins[0].symbol;
+      const intervals = ['5m', '15m', '1h', '4h', '1d'];
+      $('#topRight').replaceChildren(el(`<div class="rng wrap"><div class="seg" role="group" aria-label="Candle size">${intervals.map((i) => `<button type="button" data-iv="${i}" aria-pressed="${S.coinIv === i}">${i}</button>`).join('')}</div><form class="seg cust" id="cForm"><input id="cSearch" list="cList" type="search" placeholder="Coin, e.g. SOL" autocomplete="off" autocapitalize="characters" aria-label="Search a coin"><datalist id="cList">${(S.live ? S.live.coins : []).map((c) => `<option value="${esc(c.symbol)}">`).join('')}</datalist><button type="submit">Go</button></form></div>`));
+      v.innerHTML = `
+      <div class="card" id="cHead"></div>
+      <div class="card"><div class="card-head"><div><h2>Price and volume</h2><div class="hint">Each candle is one ${S.coinIv === '1d' ? 'day' : S.coinIv === '1h' ? 'hour' : S.coinIv === '4h' ? '4 hours' : S.coinIv.replace('m', ' minutes')}. Green closed higher, red closed lower. The bars below show money traded.</div></div></div><div class="chart" id="cCandles" style="min-height:360px"></div></div>
+      <div class="grid g-2">
+        <div class="card"><div class="card-head"><div><h2>Long vs short traders</h2><div class="hint">Share of traders holding long positions. Above 50% means more are long.</div></div></div>
+          <div class="legend" id="cRatioLegend"></div><div class="cmeters" id="cMeters"></div><div class="chart" id="cRatio" style="min-height:240px"></div></div>
+        <div style="display:grid;gap:16px;align-content:start;min-width:0">
+          <div class="card"><div class="card-head"><div><h2>Open interest</h2><div class="hint">Money tied up in open futures positions</div></div></div><div class="chart" id="cOi" style="min-height:200px"></div></div>
+          <div class="card"><div class="card-head"><div><h2>Funding rate</h2><div class="hint">Above zero: longs pay shorts. Below zero: shorts pay longs.</div></div></div><div class="chart" id="cFund" style="min-height:200px"></div></div>
+        </div>
+      </div>
+      <div id="cNote"></div>`;
+      renderCoinHead();
+      $('#topRight').addEventListener('click', (e) => { const b = e.target.closest('button[data-iv]'); if (!b) return; S.coinIv = b.dataset.iv; show('coin'); });
+      $('#cForm').addEventListener('submit', (e) => { e.preventDefault(); const t = $('#cSearch').value.toUpperCase().replace(/USDT$|[^A-Z0-9]/g, ''); if (t) openCoin(t); });
+      v.addEventListener('click', (e) => { const b = e.target.closest('button[data-coin]'); if (b) openCoin(b.dataset.coin); });
+      loadCoin();
+    }
+  },
   signals: {
     async mount(v) {
       $('#topRight').replaceChildren(...(() => { const b = el('<button class="btn" type="button">Mark alerts as read</button>'); b.onclick = async () => { await api('/api/alerts/ack', { body: {} }); S.unacked = 0; renderNav(); PAGE.signals.mount(v); }; const e = el('<button class="btn" type="button">Export signal results (CSV)</button>'); e.onclick = () => doExport('signals'); return [e, b]; })());
@@ -473,6 +597,10 @@ const PAGE = {
           ${num('gBull', 'Bullish above', 'Meter score', s.signals.bullishAbove, 51, 95)}
           ${num('gBear', 'Bearish below', 'Meter score', s.signals.bearishBelow, 5, 49)}
         </div></div>
+        ${window.MSP_ANDROID ? `<div class="card"><div class="card-head"><div><h2>Run in the background</h2><div class="hint">Keep collecting data and sending alerts with the screen off</div></div></div><div class="form">
+          ${sw('sBg', 'Keep scanning in the background', 'Shows a small notification while it runs. Uses some battery.', s.background.enabled)}
+          <div class="field"><label>Battery<small id="bgStatus">Checking…</small></label><div><button class="btn" id="bBattery" type="button">Allow unrestricted battery use</button></div></div>
+        </div></div>` : ''}
         <div class="card"><div class="card-head"><div><h2>Time ranges & coin lists</h2><div class="hint">Type your own quick-pick values, separated by commas.</div></div></div><div class="form">
           <div class="field"><label for="sHours">Hour buttons<small>For example 1, 2, 3, 4, 5, 6, 12</small></label><input id="sHours" type="text" inputmode="numeric" value="${s.view.hours.join(', ')}"></div>
           <div class="field"><label for="sDays">Day buttons<small>For example 1, 2, 3, 5, 7, 14, 30</small></label><input id="sDays" type="text" inputmode="numeric" value="${s.view.days.join(', ')}"></div>
@@ -494,6 +622,10 @@ const PAGE = {
       </div>
       <div class="row mt"><button class="btn primary" id="bSave" type="button">Save changes</button><button class="btn" id="bReset" type="button">Undo changes</button></div>`;
       $('#sTheme').value = s.theme;
+      if (window.MSP_ANDROID && window.MSP_NATIVE) {
+        const upd = async () => { const st = await window.MSP_NATIVE.status(); const t = $('#bgStatus'); if (t) t.textContent = !window.MSP_NATIVE.available ? 'Only on the phone.' : (st.running ? 'Running. ' : 'Not running. ') + (st.unrestricted ? 'Battery use is unrestricted, so Android will not stop the scanner.' : 'Android may stop the scanner when the screen is off. Tap the button and choose Allow.'); };
+        upd(); const bb = $('#bBattery'); if (bb) bb.onclick = async () => { await window.MSP_NATIVE.requestUnrestricted(); setTimeout(upd, 1500); };
+      }
       if (window.MSP_ANDROID) for (const id of ['sTray', 'sDns']) { const f = $('#' + id)?.closest('.field'); if (f) f.remove(); }
       $('#bReset').onclick = () => PAGE.settings.mount(v);
       $('#bSave').onclick = async () => {
@@ -506,7 +638,7 @@ const PAGE = {
           signals: { enabled: c('gOn'), bullishAbove: g('gBull'), bearishBelow: g('gBear') },
           retention: { rawDays: g('rRaw'), hourlyDays: g('rHour'), coinDays: g('rCoin'), alertDays: g('rAlert'), signalDays: g('rSig') },
           autoBackup: { enabled: c('bAuto') },
-          view: { hours: lst('sHours'), days: lst('sDays'), coins: lst('sCoinList') }, stateCoins: g('sStateCoins'), coinSnapshotTop: g('sTop'),
+          ...(window.MSP_ANDROID ? { background: { enabled: c('sBg') } } : {}), view: { hours: lst('sHours'), days: lst('sDays'), coins: lst('sCoinList') }, stateCoins: g('sStateCoins'), coinSnapshotTop: g('sTop'),
           windowVolume: { enabled: c('sWv'), depth: g('sWvDepth'), refreshMin: g('sWvEvery') }
         };
         if (!Object.values(body.exchanges).some((x) => x.enabled)) return toast('Turn on at least one exchange.');
@@ -570,6 +702,7 @@ document.addEventListener('click', (e) => { if (e.target.closest('#bDiag')) runD
 function renderLiveParts() {
   const st = S.live;
   renderNav();
+  if (S.page === 'coin') renderCoinHead();
   const conn = $('#conn');
   conn.className = 'conn ' + (!S.connected ? 'bad' : st && st.demo ? 'demo' : st && st.live ? 'ok' : '');
   conn.lastElementChild.textContent = !S.connected ? 'Scanner offline' : st && st.demo ? 'Demo data' : st && st.ready ? 'Live · ' + st.venues.filter((v) => v.status === 'ok').length + ' of ' + st.venues.filter((v) => v.status !== 'off').length + ' exchanges' : 'Connecting…';

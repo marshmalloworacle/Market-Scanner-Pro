@@ -7,6 +7,8 @@
 const path = require('path');
 const { HOUR, DAY } = require('./db');
 const exchanges = require('./exchanges');
+const coinDetail = require('./coin');
+const coinCache = new Map();   // 'BTC|1h' -> { at, data }
 
 const RANGES = { '1h': [HOUR, 60e3], '24h': [DAY, 5 * 60e3], '7d': [7 * DAY, 30 * 60e3], '30d': [30 * DAY, 2 * HOUR], '90d': [90 * DAY, 6 * HOUR] };
 // Any range the user types: "90m", "3h", "5d". Presets keep their tuned bucket sizes; custom ones get a sensible one.
@@ -55,6 +57,15 @@ function createApi(ctx) {
     const range = parseRange(qs.get('range'));
 
     if (p === '/api/diagnose') return ok({ ts: Date.now(), results: await exchanges.diagnose() });
+    if (p === '/api/coin') {
+      const key = String(qs.get('symbol') || '').toUpperCase() + '|' + (qs.get('interval') || '1h');
+      const hit = coinCache.get(key);
+      if (hit && Date.now() - hit.at < 25e3) return ok(hit.data);
+      const data = await coinDetail.getCoinDetail(scanner.venues || {}, qs.get('symbol'), qs.get('interval') || '1h');
+      coinCache.set(key, { at: Date.now(), data });
+      if (coinCache.size > 40) coinCache.delete(coinCache.keys().next().value);
+      return ok(data);
+    }
     if (p === '/api/state') return ok(scanner.state || { ready: false, venues: [], message: 'Connecting to the exchanges…' });
     if (p === '/api/history') return ok({ range: qs.get('range') || '24h', rows: db.history(range[0], range[1]) });
     if (p === '/api/exchange-history') return ok({ rows: db.exchangeHistory(range[0], range[1]) });

@@ -8,7 +8,7 @@ on:
 permissions:
   contents: write
 env:
-  APP_VERSION: '1.1.0'
+  APP_VERSION: '1.2.0'
 jobs:
   win:
     runs-on: windows-latest
@@ -49,8 +49,9 @@ jobs:
             npx cap sync android
             # launcher icons and colours
             cp -R overlay/res/. android/app/src/main/res/
-            # notifications permission (Android 13+)
-            sed -i 's|<application|<uses-permission android:name="android.permission.POST_NOTIFICATIONS" />\n    <application|' android/app/src/main/AndroidManifest.xml
+            # background service (native code, permissions, service entry)
+            cp native/*.java android/app/src/main/java/com/oilquest/marketscannerpro/
+            python3 tools/patch-android.py android/app/src/main/AndroidManifest.xml
             # version + fixed signing key, so every new build installs over the previous one
             sed -i "s/versionCode 1/versionCode ${RUN_NUMBER}/; s/versionName \"1.0\"/versionName \"${APP_VERSION}.${RUN_NUMBER}\"/" android/app/build.gradle
             cat tools/signing.gradle >> android/app/build.gradle

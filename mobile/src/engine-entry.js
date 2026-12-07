@@ -1,7 +1,7 @@
 // Market Scanner Pro on Android. The same scanner engine and API that run on the PC run here inside the phone:
 // exchange data comes in through the phone's native network stack, history is a real SQLite database
 // (sql.js) saved to the phone's storage, and the screens talk to the engine in-process instead of over HTTP.
-import { CapacitorHttp, Capacitor } from '@capacitor/core';
+import { CapacitorHttp, Capacitor, registerPlugin } from '@capacitor/core';
 import { Filesystem, Directory } from '@capacitor/filesystem';
 import { Share } from '@capacitor/share';
 import { LocalNotifications } from '@capacitor/local-notifications';
@@ -15,6 +15,7 @@ const { Scanner } = require('../../src/engine/scanner');
 const { createApi } = require('../../src/engine/api');
 const { DAY } = require('../../src/engine/db');
 
+const KeepAlive = registerPlugin('KeepAlive');
 window.MSP_ANDROID = true;
 document.documentElement.classList.add('android');
 const origFetch = window.fetch.bind(window);
@@ -193,14 +194,34 @@ async function start() {
   }
   patchDb(db); dbRef = db;
 
+  // Background mode: a foreground service (with a notification) keeps the scanner running when the screen is off.
+  const native = Capacitor.isNativePlatform();
+  const bgText = (st) => (st && st.ready ? `Sentiment ${Math.round(st.score)} (${st.label && st.label.text ? st.label.text : '–'})${st.btc ? ' · Bitcoin $' + Math.round(st.btc).toLocaleString('en-US') : ''}` : 'Connecting to the exchanges…');
+  async function applyBackground(settings) {
+    if (!native) return;
+    try {
+      if (settings.background && settings.background.enabled) await KeepAlive.start({ title: 'Market Scanner Pro is watching', text: bgText(scannerRef && scannerRef.state) });
+      else await KeepAlive.stop();
+    } catch (e) { log('background', e.message || e); }
+  }
+  window.MSP_NATIVE = {
+    available: native,
+    status: async () => { try { return await KeepAlive.status(); } catch { return { running: false, unrestricted: false }; } },
+    requestUnrestricted: async () => { try { await KeepAlive.requestUnrestricted(); } catch { /* ignore */ } }
+  };
   const hooks = {
+    onSettings: (next) => applyBackground(next),
     onAlert: async (a) => {
       if (document.visibilityState === 'hidden' && !window.__MSP_BG) { /* still try: the engine runs while the app is open */ }
       try { await LocalNotifications.schedule({ notifications: [{ id: Math.floor(Date.now() % 2147483000), title: a.title, body: a.detail }] }); } catch { /* notifications not allowed */ }
     }
   };
   const scanner = new Scanner(db, { demo: params.has('demo'), log });
-  scanner.on('state', (s) => push('state', s));
+  let lastNote = 0;
+  scanner.on('state', (s) => {
+    push('state', s);
+    if (native && s.ready && Date.now() - lastNote > 60000) { lastNote = Date.now(); KeepAlive.update({ text: bgText(s) }).catch(() => {}); }
+  });
   scanner.on('alert', (a) => { dirty = true; push('alert', a); hooks.onAlert(a); });
   scanner.on('signal', (s) => { dirty = true; push('signal', s); });
   scanner.on('saved', () => { dirty = true; });
@@ -212,6 +233,7 @@ async function start() {
   window.__msp = { db, scanner, ctx };      // handy for tests
   resolveReady();
   scanner.start();
+  applyBackground(db.getSettings());
 
   setInterval(() => persist(false), 60 * 1000);
   document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden') persist(true); });

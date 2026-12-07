@@ -266,3 +266,33 @@ input[type=number]:focus, select:focus { border-color: var(--gold); outline: non
 #nav .sh { display: none; }
 @media (max-width: 820px) { #nav .lg { display: none; } #nav .sh { display: inline; } }
 html.android #bOpen, html.android #bExpFolder { display: none; }
+
+/* coin detail */
+.hot-row:not(.hot-head) { cursor: pointer; }
+.chead { display: flex; flex-wrap: wrap; gap: 4px 20px; align-items: baseline; }
+.csym { font: 700 30px/1.1 var(--num); letter-spacing: .01em; }
+.csym small { font-size: 15px; color: var(--muted); font-weight: 600; margin-left: 3px; }
+.cprice { font: 600 26px/1.1 var(--num); }
+.cchg { font-weight: 700; font-size: 16px; }
+.cchg small { color: var(--muted); font-weight: 500; }
+.cstats { display: flex; flex-wrap: wrap; gap: 8px 32px; margin-top: 14px; }
+.cstats div { display: grid; gap: 2px; }
+.cstats span { color: var(--muted); font-size: 12.5px; }
+.cstats b { font: 600 17px var(--num); }
+.vtags { display: flex; flex-wrap: wrap; gap: 6px 14px; margin-top: 12px; color: var(--muted); font-size: 12.5px; }
+.vtag i { display: inline-block; width: 9px; height: 9px; border-radius: 3px; margin-right: 6px; }
+.chips { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 14px; }
+.chip { border: 1px solid var(--line); background: var(--surface-2); color: var(--muted); border-radius: 999px; padding: 5px 12px; font: 600 12.5px var(--num); cursor: pointer; }
+.chip[aria-pressed="true"] { color: var(--text); border-color: var(--gold); background: var(--gold-soft); }
+.cmeters { display: grid; gap: 14px; margin: 12px 0 14px; }
+.cm-row { display: grid; grid-template-columns: 1fr; gap: 6px; font-size: 13px; }
+.cm-name { color: var(--muted); }
+.cm-bar { display: flex; height: 14px; border-radius: 7px; overflow: hidden; gap: 2px; }
+.cm-bar i { display: block; height: 100%; }
+.cm-val small { display: block; color: var(--muted); font-size: 12px; margin-top: 2px; }
+.lg-i { display: inline-flex; align-items: center; margin-right: 14px; }
+#cList { display: none; }
+
+.rng.wrap { flex-wrap: wrap; }
+#cSearch { width: 130px; }
+@media (max-width: 820px) { .rng.wrap { flex-wrap: wrap; overflow: visible; } .csym { font-size: 26px; } .cprice { font-size: 22px; } }

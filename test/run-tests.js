@@ -449,6 +449,37 @@ test('demo scanner offers hundreds of coins and hourly volumes', async () => {
   sc.stop(); db.close();
 });
 
+test('coin detail: candles, long/short from several sources, open interest, funding; partial failure is reported', async () => {
+  const C = require('../src/engine/coin');
+  X._preferred && Object.keys(X._preferred).forEach((k) => delete X._preferred[k]);
+  const saved = globalThis.MSP_FETCH;
+  const mk = (rows) => ({ ok: true, status: 200, json: async () => rows, text: async () => JSON.stringify(rows) });
+  const bad = { ok: false, status: 400, json: async () => ({}), text: async () => '' };
+  const seen = [];
+  globalThis.MSP_FETCH = async (url) => {
+    seen.push(url);
+    if (url.includes('/fapi/v1/klines')) return mk(Array.from({ length: 5 }, (_, i) => [1000 * i, '10', '12', '9', String(10 + i), '5', 0, String(50 + i)]));
+    if (url.includes('globalLongShortAccountRatio')) return mk([{ timestamp: 2, longAccount: '0.6', shortAccount: '0.4' }, { timestamp: 1, longAccount: '0.55', shortAccount: '0.45' }]);
+    if (url.includes('topLongShortPositionRatio')) return bad;
+    if (url.includes('openInterestHist')) return mk([{ timestamp: 1, sumOpenInterestValue: '1000' }]);
+    if (url.includes('fundingRate')) return mk([{ fundingTime: 1, fundingRate: '0.0001' }]);
+    if (url.includes('account-ratio')) return mk({ result: { list: [{ timestamp: '2', buyRatio: '0.52', sellRatio: '0.48' }, { timestamp: '1', buyRatio: '0.5', sellRatio: '0.5' }] } });
+    if (url.includes('/v5/market/open-interest')) return mk({ result: { list: [] } });
+    return bad;
+  };
+  try {
+    const venues = { binance: { coins: [{ symbol: 'SOL', venueSymbol: 'SOLUSDT' }] }, bybit: { coins: [{ symbol: 'SOL', venueSymbol: 'SOLUSDT' }] } };
+    const d = await C.getCoinDetail(venues, 'sol', '4h');
+    assert.strictEqual(d.symbol, 'SOL'); assert.strictEqual(d.interval, '4h'); assert.strictEqual(d.candles.length, 5);
+    assert.strictEqual(d.candles[4].c, 14); assert.strictEqual(d.priceSource, 'binance');
+    assert.deepStrictEqual(d.ratios.binance.map((r) => r.t), [1, 2]); assert(Math.abs(d.ratios.binance[1].long - 60) < 1e-9);
+    assert(d.ratios.bybit && Math.abs(d.ratios.bybit[1].long - 52) < 1e-9); assert(!d.ratios.binanceTop);
+    assert(d.errors.ratioBinanceTop, 'the failed part is reported'); assert.strictEqual(d.oi[0].v, 1000); assert.strictEqual(d.funding.length, 1);
+    assert(seen.some((u) => u.includes('period=4h')) && seen.some((u) => u.includes('interval=240')));
+    await assert.rejects(() => C.getCoinDetail({ binance: { coins: [] }, bybit: { coins: [] } }, 'NOPE', '1h'), /not listed/);
+  } finally { globalThis.MSP_FETCH = saved; }
+});
+
 (async () => {
   for (const [name, fn] of tests) {
     try { await fn(); pass++; console.log('  ✓ ' + name); } catch (e) { fail++; console.log('  ✗ ' + name + '\n      ' + (e && e.stack ? e.stack.split('\n').slice(0, 4).join('\n      ') : e)); }
